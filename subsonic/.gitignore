@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+venv/
+.venv/
+.env
+.idea/
+.vscode/
+
+# Secretos de Firebase: se comparten por privado, NUNCA por git
+model/dao/firebase/credentials.json
+firebase_web_config.json

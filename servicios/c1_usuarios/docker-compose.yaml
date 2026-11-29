@@ -1,0 +1,9 @@
+version: '3.6'
+services:
+  service:
+    build:
+      context: .
+      target: service
+    ports:
+      - "8001:8001"
+    command: uvicorn c1_usuarios.main:app --host 0.0.0.0 --port 8001

@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui %}
+{% block title %}Estadísticas — Subsonic{% endblock %}
+{% block content %}
+{% set s = data.stats %}
+{% set merch_names = data.merch_names or {} %}
+{% set st_names = {'active':('Activas','ok'),'cancellation_requested':('Cancelación solicitada','pending'),'cancelled':('Canceladas','cancel')} %}
+<section class="shop-hero fade-up">
+    <div class="eyebrow">Administración</div>
+    <h1>Estadísticas</h1>
+    <p>Métricas calculadas en tiempo real a partir de entradas, espacios, merch y usuarios.</p>
+</section>
+
+<div class="row g-3 mt-2">
+    <div class="col-6 col-lg-3"><div class="panel stat">{{ ui.icon('euro', 'stat-ico') }}<span>Ingresos totales</span><strong>{{ s.total_revenue|eur }}</strong></div></div>
+    <div class="col-6 col-lg-3"><div class="panel stat">{{ ui.icon('ticket', 'stat-ico') }}<span>Entradas vendidas</span><strong>{{ s.tickets.sold }}</strong></div></div>
+    <div class="col-6 col-lg-3"><div class="panel stat">{{ ui.icon('store', 'stat-ico') }}<span>Ocupación de espacios</span><strong>{{ s.spaces.occupancy }} %</strong></div></div>
+    <div class="col-6 col-lg-3"><div class="panel stat">{{ ui.icon('users', 'stat-ico') }}<span>Usuarios</span><strong>{{ s.users.total }}</strong></div></div>
+</div>
+
+<div class="row g-4 mt-1">
+    <div class="col-lg-6">
+        <section class="panel h-100">
+            <h2 class="panel-title">Ingresos por evento</h2>
+            {% set total_rev = (s.tickets.by_event | sum(attribute='revenue')) if s.tickets.by_event else 0 %}
+            {% for e in s.tickets.by_event %}
+            {% set pct = (100 * e.revenue / total_rev)|round|int if total_rev else 0 %}
+            <div class="bar-row">
+                <div class="d-flex justify-content-between gap-2"><span>{{ e.event }}</span>
+                    <span class="text-muted-2 text-nowrap">{{ plural(e.count, 'entrada', 'entradas') }} · <strong class="text-body">{{ e.revenue|eur }}</strong> · {{ pct }} %</span></div>
+                <div class="bar" role="img" aria-label="{{ pct }} % de los ingresos por entradas"><div style="width: {{ pct }}%"></div></div>
+            </div>
+            {% else %}{{ ui.empty('ticket', 'Aún no hay entradas vendidas.') }}{% endfor %}
+
+            <h6 class="mt-4 text-muted-2">Estado de las entradas</h6>
+            {% for k, v in s.tickets.by_status.items() %}{% set e = st_names.get(k, (k, 'pending')) %}<span class="status status-{{ e[1] }} me-1">{{ e[0] }}: {{ v }}</span>{% endfor %}
+        </section>
+    </div>
+    <div class="col-lg-6">
+        <section class="panel h-100">
+            <h2 class="panel-title">Pases más vendidos</h2>
+            {% if s.tickets.top_passes %}
+            <ol class="ranking">
+                {% for p in s.tickets.top_passes %}
+                <li><span>{{ p.pass }}</span><strong>{{ p.count }}</strong></li>
+                {% endfor %}
+            </ol>
+            {% else %}{{ ui.empty('ticket', 'Sin datos todavía.') }}{% endif %}
+        </section>
+    </div>
+    <div class="col-lg-6">
+        <section class="panel h-100">
+            <h2 class="panel-title">Espacios</h2>
+            {% set total_esp = s.spaces.total or 0 %}
+            {% set libres = s.spaces.by_status.free or 0 %}
+            {% set pedidos = s.spaces.by_status.requested or 0 %}
+            {% set alquilados = s.spaces.by_status.rented or 0 %}
+            {% set p_alq = (100 * alquilados / total_esp) if total_esp else 0 %}
+            {% set p_ped = (100 * pedidos / total_esp) if total_esp else 0 %}
+            <div class="d-flex align-items-center gap-4 flex-wrap">
+                <div class="donut" role="img" aria-label="{{ alquilados }} alquilados, {{ pedidos }} solicitados y {{ libres }} libres de {{ total_esp }}"
+                     style="--a: {{ p_alq }}%; --b: {{ p_alq + p_ped }}%">
+                    <div><strong>{{ s.spaces.occupancy }} %</strong><span>ocupación</span></div>
+                </div>
+                <ul class="legend">
+                    <li><i class="dot dot-ok"></i>Alquilados: <strong>{{ alquilados }}</strong></li>
+                    <li><i class="dot dot-pending"></i>Solicitados: <strong>{{ pedidos }}</strong></li>
+                    <li><i class="dot dot-free"></i>Libres: <strong>{{ libres }}</strong></li>
+                    <li class="mt-2 text-muted-2">Ingresos por alquiler: <strong class="text-body">{{ s.spaces.rental_revenue|eur }}</strong></li>
+                </ul>
+            </div>
+        </section>
+    </div>
+    <div class="col-lg-6">
+        <section class="panel h-100">
+            <h2 class="panel-title">Merchandising</h2>
+            <p class="mb-3">{{ plural(s.merch.orders, 'pedido', 'pedidos') }} · {{ plural(s.merch.units, 'unidad', 'unidades') }} ·
+                <strong>{{ s.merch.revenue|eur }}</strong></p>
+            {% if s.merch.top_products %}
+            <ol class="ranking">
+                {% for p in s.merch.top_products %}
+                <li><span>{{ merch_names.get(p.name, p.name) }}</span><strong>{{ p.units }} ud.</strong></li>
+                {% endfor %}
+            </ol>
+            {% else %}{{ ui.empty('bag', 'Aún no hay pedidos de merch.') }}{% endif %}
+        </section>
+    </div>
+    <div class="col-12">
+        <section class="panel">
+            <h2 class="panel-title">Usuarios por rol</h2>
+            {% for k, v in s.users.by_role.items() %}<span class="role-pill role-pill-{{ k }} me-2">{{ ROLES.get(k, k) }}: {{ v }}</span>{% endfor %}
+            <p class="text-muted-2 small mt-3 mb-0">También disponible en JSON en <code>/api/v1/stats</code> (requiere sesión de admin).</p>
+        </section>
+    </div>
+</div>
+{% endblock %}

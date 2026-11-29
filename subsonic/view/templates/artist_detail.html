@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block title %}{{ data.artist.name }} — Subsonic{% endblock %}
+{% block content %}
+{% set artist = data.artist %}
+<a href="/artists" class="text-muted-2">&larr; Volver a artistas</a>
+<div class="row g-4 mt-1">
+    <div class="col-md-4">
+        {% if artist.image %}<img src="{{ artist.image }}" onerror="this.onerror=null;this.src='/static/placeholder.svg'" class="img-fluid rounded-4" alt="{{ artist.name }}">{% endif %}
+    </div>
+    <div class="col-md-8">
+        <div class="eyebrow mb-2">{{ artist.musicgenre }}</div>
+        <h1 class="section-title">{{ artist.name }}</h1>
+        <p>{{ artist.description }}</p>
+    </div>
+</div>
+
+<h2 class="section-title mt-5">Canciones</h2>
+<div class="list-group">
+    {% for song in data.songs %}
+    <div class="list-group-item">
+        <div class="d-flex justify-content-between align-items-center">
+            <div>
+                <strong>{{ song.title }}</strong>
+                <span class="text-muted-2"> · {{ song.album }}</span>
+            </div>
+            <span class="meta">{{ song.duration }}</span>
+        </div>
+        {% if song.preview_url %}
+        <div class="player"><audio controls preload="none" src="{{ song.preview_url }}"></audio></div>
+        {% endif %}
+    </div>
+    {% else %}
+    <p class="text-muted-2">Este artista todavía no tiene canciones cargadas.</p>
+    {% endfor %}
+</div>
+
+{% if data.recommendations %}
+<h2 class="section-title mt-5">También te puede gustar</h2>
+<div class="row g-3">
+    {% for a in data.recommendations %}
+    <div class="col-6 col-md-3">
+        <a href="/artists/{{ a.id }}" class="text-decoration-none">
+            <div class="card subsonic">
+                {% if a.image %}<img src="{{ a.image }}" onerror="this.onerror=null;this.src='/static/placeholder.svg'" class="card-img-top" alt="{{ a.name }}">{% endif %}
+                <div class="card-body">
+                    <h6 class="card-title mb-0">{{ a.name }}</h6>
+                    <span class="meta">{{ a.musicgenre }}</span>
+                </div>
+            </div>
+        </a>
+    </div>
+    {% endfor %}
+</div>
+{% endif %}
+{% endblock %}

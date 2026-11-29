@@ -1,0 +1,716 @@
+# Subsonic · C6 Merchandising
+# Especificación OpenAPI 3.0.3 — Práctica 1.2 de ASEE (UEx 2026/27).
+# Ábrela en https://editor.swagger.io o valídala en https://online.swagger.io/validator
+
+openapi: 3.0.3
+info:
+  title: Subsonic · C6 Merchandising
+  version: 1.2.0
+  description: |-
+    Tienda oficial del festival: catálogo de **productos**, control de **stock** y **pedidos** de los
+    clientes. El pedido y el descuento de stock se hacen en la misma transacción para que el stock
+    nunca quede negativo (RN-C6-02). No depende de ningún otro componente: el rol del comprador llega
+    en el contexto de seguridad de C8 (ADR-11).
+
+    **Componente:** C6 de la arquitectura de Subsonic Festival (ver memoria de la Práctica 1, sección 4.6).
+
+    **Eventos de dominio que publica:** EV-13 PedidoRealizado, EV-14 StockAgotado. Se escriben en `outbox_c6` en la misma transacción que el pedido o el ajuste de stock (ADR-13), así que nunca se anuncia un pedido que no se guardó.
+
+    **Convenciones:** JSON en UTF-8; fechas `YYYY-MM-DD` y fecha-hora ISO 8601; importes en euros; errores con el esquema `Error`. Las operaciones sin candado son públicas; `x-roles` indica los roles permitidos.
+  contact:
+    name: Grupo Subsonic — ASEE 2026/27 (UEx)
+  license:
+    name: Uso académico
+  x-component: C6
+  x-domain-events-published:
+  - EV-13 PedidoRealizado
+  - EV-14 StockAgotado
+servers:
+- url: http://localhost:8006/api/v1
+  description: Microservicio en desarrollo local
+- url: http://localhost:8000/api/v1/c6
+  description: A través del API Gateway (C8) en un despliegue de microservicios
+tags:
+- name: Productos
+  description: Catálogo y stock.
+- name: Pedidos
+  description: Compras de los clientes.
+security:
+- bearerAuth: []
+paths:
+  /merch:
+    get:
+      tags:
+      - Productos
+      summary: Listar productos
+      operationId: listMerch
+      description: |-
+        Devuelve los productos de la tienda oficial, con la opción de filtrar por categoría. No requiere comunicación con otros componentes.
+      parameters:
+      - name: category
+        in: query
+        required: false
+        description: Filtra por categoría.
+        schema:
+          $ref: '#/components/schemas/MerchCategory'
+      - name: in_stock
+        in: query
+        required: false
+        description: Solo productos con stock.
+        schema:
+          type: boolean
+      - name: limit
+        in: query
+        required: false
+        description: Número máximo de resultados.
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 50
+      - name: offset
+        in: query
+        required: false
+        description: Número de resultados a saltar (paginación).
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+      responses:
+        '200':
+          description: Productos.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/MerchItem'
+              example:
+              - merch_id: merch1
+                name: Camiseta Subsonic 2026
+                category: ropa
+                price: 25.0
+                stock: 120
+                description: Camiseta oficial del festival, algodón orgánico.
+                image: https://picsum.photos/seed/tshirt/400/400
+        '400':
+          $ref: '#/components/responses/BadRequest'
+      security: []
+    post:
+      tags:
+      - Productos
+      summary: Crear un producto
+      operationId: createMerch
+      description: |-
+        Da de alta un producto con su stock inicial. No requiere comunicación con otros componentes.
+
+        **Roles permitidos:** admin.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MerchCreate'
+            example:
+              name: Camiseta Subsonic 2026
+              category: ropa
+              price: 25.0
+              stock: 300
+              description: Camiseta negra de algodón con el cartel de 2026.
+              image: https://cdn.subsonic.es/merch/camiseta-2026.jpg
+      responses:
+        '201':
+          description: Producto creado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MerchItem'
+              example:
+                merch_id: merch1
+                name: Camiseta Subsonic 2026
+                category: ropa
+                price: 25.0
+                stock: 120
+                description: Camiseta oficial del festival, algodón orgánico.
+                image: https://picsum.photos/seed/tshirt/400/400
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+      x-roles:
+      - admin
+  /merch/{merch_id}:
+    parameters:
+    - name: merch_id
+      in: path
+      required: true
+      description: Identificador del producto.
+      schema:
+        type: string
+      example: merch1
+    get:
+      tags:
+      - Productos
+      summary: Obtener un producto
+      operationId: getMerch
+      description: |-
+        Devuelve un producto a partir de su identificador. No requiere comunicación con otros componentes.
+      responses:
+        '200':
+          description: Producto.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MerchItem'
+              example:
+                merch_id: merch1
+                name: Camiseta Subsonic 2026
+                category: ropa
+                price: 25.0
+                stock: 120
+                description: Camiseta oficial del festival, algodón orgánico.
+                image: https://picsum.photos/seed/tshirt/400/400
+        '404':
+          $ref: '#/components/responses/NotFound'
+      security: []
+    patch:
+      tags:
+      - Productos
+      summary: Modificar un producto
+      operationId: updateMerch
+      description: |-
+        Modifica los datos de un producto. El stock se cambia con `POST /merch/{merch_id}/stock`. No requiere comunicación con otros componentes.
+
+        **Roles permitidos:** admin.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MerchUpdate'
+            example:
+              price: 22.5
+      responses:
+        '200':
+          description: Producto actualizado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MerchItem'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+      x-roles:
+      - admin
+    delete:
+      tags:
+      - Productos
+      summary: Eliminar un producto
+      operationId: deleteMerch
+      description: |-
+        Elimina un producto de la tienda. No requiere comunicación con otros componentes.
+
+        **Roles permitidos:** admin.
+      responses:
+        '204':
+          description: Eliminado.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+      x-roles:
+      - admin
+  /merch/{merch_id}/stock:
+    parameters:
+    - name: merch_id
+      in: path
+      required: true
+      description: Identificador del producto.
+      schema:
+        type: string
+      example: merch1
+    post:
+      tags:
+      - Productos
+      summary: Ajustar el stock
+      operationId: adjustStock
+      description: |-
+        Suma (reposición) o resta (merma) unidades. Si el stock llega a 0 se publica EV-14. No requiere comunicación con otros componentes.
+
+        **Roles permitidos:** admin.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - delta
+              properties:
+                delta:
+                  type: integer
+                  format: int32
+                  description: Unidades a sumar (positivo) o restar (negativo).
+                  example: 50
+                reason:
+                  type: string
+                  example: Reposición
+            example:
+              delta: 50
+              reason: Reposición
+      responses:
+        '200':
+          description: Stock actualizado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MerchItem'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: El ajuste dejaría el stock en negativo.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                success: false
+                code: CONFLICT
+                error: El ajuste dejaría el stock en negativo.
+      x-roles:
+      - admin
+  /orders:
+    post:
+      tags:
+      - Pedidos
+      summary: Realizar un pedido
+      operationId: createOrder
+      description: |-
+        C8 la invoca en la interacción I-11. Solo clientes (RN-C6-03), según el rol del contexto de seguridad (ADR-11), y con al menos una unidad (RN-C6-01). El pedido, el descuento de stock y EV-13 (y EV-14 si el stock llega a 0) se escriben en la misma transacción (RN-C6-02); si no hay stock suficiente responde 409 y no se escribe nada. No requiere comunicación con otros componentes.
+
+        **Roles permitidos:** client.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OrderCreate'
+            example:
+              merch_id: merch1
+              quantity: 2
+      responses:
+        '201':
+          description: Pedido realizado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+              example:
+                order_id: ord_51c0
+                user_id: u_7Hq2LmX9
+                merch_id: merch1
+                merch_name: Camiseta Subsonic 2026
+                price: 25.0
+                quantity: 2
+                total: 50.0
+                purchase_date: '2026-09-10T12:05:00Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: El producto no existe.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                success: false
+                code: NOT_FOUND
+                error: El producto no existe.
+        '409':
+          description: Stock insuficiente.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                success: false
+                code: CONFLICT
+                error: Stock insuficiente.
+      x-roles:
+      - client
+    get:
+      tags:
+      - Pedidos
+      summary: Listar todos los pedidos
+      operationId: listOrders
+      description: |-
+        Devuelve todos los pedidos de la tienda. No requiere comunicación con otros componentes.
+
+        **Roles permitidos:** admin.
+      parameters:
+      - name: merch_id
+        in: query
+        required: false
+        description: Producto.
+        schema:
+          type: string
+      - name: limit
+        in: query
+        required: false
+        description: Número máximo de resultados.
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 50
+      - name: offset
+        in: query
+        required: false
+        description: Número de resultados a saltar (paginación).
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+      responses:
+        '200':
+          description: Pedidos.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Order'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+      x-roles:
+      - admin
+  /orders/me:
+    get:
+      tags:
+      - Pedidos
+      summary: Mis pedidos
+      operationId: listMyOrders
+      description: |-
+        Devuelve los pedidos del cliente autenticado. No requiere comunicación con otros componentes.
+
+        **Roles permitidos:** client.
+      responses:
+        '200':
+          description: Pedidos del usuario autenticado.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Order'
+              example:
+              - order_id: ord_51c0
+                user_id: u_7Hq2LmX9
+                merch_id: merch1
+                merch_name: Camiseta Subsonic 2026
+                price: 25.0
+                quantity: 2
+                total: 50.0
+                purchase_date: '2026-09-10T12:05:00Z'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+      x-roles:
+      - client
+  /orders/{order_id}:
+    parameters:
+    - name: order_id
+      in: path
+      required: true
+      description: Identificador del pedido.
+      schema:
+        type: string
+      example: ord_51c0
+    get:
+      tags:
+      - Pedidos
+      summary: Obtener un pedido
+      operationId: getOrder
+      description: |-
+        Solo el propietario o un administrador. No requiere comunicación con otros componentes.
+
+        **Roles permitidos:** client, admin.
+      responses:
+        '200':
+          description: Pedido.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+              example:
+                order_id: ord_51c0
+                user_id: u_7Hq2LmX9
+                merch_id: merch1
+                merch_name: Camiseta Subsonic 2026
+                price: 25.0
+                quantity: 2
+                total: 50.0
+                purchase_date: '2026-09-10T12:05:00Z'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+      x-roles:
+      - client
+      - admin
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Contexto de seguridad `{user_id, role}` que construye el API Gateway (C8) tras autenticar al usuario y que viaja firmado en cada llamada (memoria, sección 7.2 y ADR-11). El componente toma user_id y rol de ese contexto y no vuelve a consultar el rol a C1.
+  responses:
+    BadRequest:
+      description: Petición mal formada o con datos no válidos.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            success: false
+            code: VALIDATION_ERROR
+            error: El campo 'quantity' debe ser un entero mayor o igual que 1.
+    Unauthorized:
+      description: Falta la autenticación o el token no es válido.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            success: false
+            code: UNAUTHENTICATED
+            error: Se requiere un token de autenticación válido.
+    Forbidden:
+      description: Autenticado, pero el rol no permite esta operación.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            success: false
+            code: FORBIDDEN
+            error: Esta operación requiere el rol 'admin'.
+    NotFound:
+      description: El recurso solicitado no existe.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            success: false
+            code: NOT_FOUND
+            error: No existe ningún recurso con ese identificador.
+  schemas:
+    Error:
+      type: object
+      description: Formato común de error de todos los componentes.
+      required:
+      - success
+      - code
+      - error
+      properties:
+        success:
+          type: boolean
+          description: Siempre false en una respuesta de error.
+          example: false
+        code:
+          type: string
+          description: Código de error estable, útil para el cliente.
+          example: NOT_FOUND
+        error:
+          type: string
+          description: Mensaje legible para una persona.
+          example: No existe el recurso.
+        details:
+          type: object
+          additionalProperties: true
+          nullable: true
+          description: Información adicional (p. ej. campos no válidos).
+    MerchCategory:
+      type: string
+      enum:
+      - ropa
+      - vinilo
+      - accesorio
+      description: Categoría.
+      example: ropa
+    MerchItem:
+      type: object
+      required:
+      - merch_id
+      - name
+      - price
+      - stock
+      properties:
+        merch_id:
+          description: Identificador único del producto, asignado por este componente.
+          type: string
+          example: merch1
+        name:
+          description: Nombre del producto.
+          type: string
+        category:
+          $ref: '#/components/schemas/MerchCategory'
+        price:
+          description: Precio unitario en euros.
+          type: number
+          format: double
+          minimum: 0
+          example: 25.0
+        stock:
+          type: integer
+          format: int32
+          minimum: 0
+          description: Unidades disponibles.
+          example: 120
+        description:
+          description: Descripción del producto.
+          type: string
+          nullable: true
+        image:
+          description: URL de la imagen que se muestra en la web.
+          type: string
+          format: uri
+          nullable: true
+    MerchCreate:
+      type: object
+      required:
+      - name
+      - category
+      - price
+      - stock
+      properties:
+        name:
+          description: Nombre del producto.
+          type: string
+          minLength: 1
+        category:
+          $ref: '#/components/schemas/MerchCategory'
+        price:
+          description: Precio unitario en euros.
+          type: number
+          format: double
+          minimum: 0
+        stock:
+          description: Unidades disponibles en almacén (nunca negativo, RN-C6-02).
+          type: integer
+          format: int32
+          minimum: 0
+        description:
+          description: Descripción del producto.
+          type: string
+        image:
+          description: URL de la imagen que se muestra en la web.
+          type: string
+          format: uri
+    MerchUpdate:
+      type: object
+      minProperties: 1
+      description: El stock se modifica con /merch/{merch_id}/stock.
+      properties:
+        name:
+          description: Nombre del producto.
+          type: string
+        category:
+          $ref: '#/components/schemas/MerchCategory'
+        price:
+          description: Precio unitario en euros.
+          type: number
+          format: double
+          minimum: 0
+        description:
+          description: Descripción del producto.
+          type: string
+        image:
+          description: URL de la imagen que se muestra en la web.
+          type: string
+          format: uri
+    OrderCreate:
+      type: object
+      required:
+      - merch_id
+      - quantity
+      properties:
+        merch_id:
+          description: Identificador único del producto, asignado por este componente.
+          type: string
+        quantity:
+          description: Número de unidades (mínimo 1, RN-C6-01).
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 20
+          example: 1
+    Order:
+      type: object
+      required:
+      - order_id
+      - user_id
+      - merch_id
+      - price
+      - quantity
+      - total
+      - purchase_date
+      properties:
+        order_id:
+          description: Identificador único del pedido, asignado por este componente.
+          type: string
+          example: ord_51c0
+        user_id:
+          description: Identificador del usuario. Pertenece a C1 (Usuarios) y aquí se usa solo como referencia.
+          type: string
+        merch_id:
+          description: Identificador único del producto, asignado por este componente.
+          type: string
+        merch_name:
+          type: string
+          description: Copia del nombre en el momento del pedido.
+        price:
+          type: number
+          format: double
+          minimum: 0
+          description: Precio unitario pagado.
+        quantity:
+          description: Número de unidades (mínimo 1, RN-C6-01).
+          type: integer
+          format: int32
+          minimum: 1
+        total:
+          type: number
+          format: double
+          minimum: 0
+          description: price × quantity.
+        purchase_date:
+          description: Fecha y hora de la compra.
+          type: string
+          format: date-time

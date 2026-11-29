@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui %}
+{% block title %}Merch — Subsonic{% endblock %}
+
+{% block content %}
+<section class="shop-hero fade-up">
+    <div class="eyebrow">Tienda oficial</div>
+    <h1>Merchandising</h1>
+    <p>Llévate el festival a casa: ropa, vinilos y accesorios oficiales de Subsonic.</p>
+</section>
+
+<div class="row g-4 mt-2">
+    {% for m in data.merch %}
+    <div class="col-md-6 col-lg-4">
+        <div class="card subsonic fade-up h-100" style="animation-delay: {{ loop.index0 * 50 }}ms">
+            {% if m.image %}
+            <div class="card-img-wrap"><img src="{{ m.image }}" onerror="this.onerror=null;this.src='/static/placeholder.svg'"
+                 class="card-img-top" alt="{{ m.name }}"></div>
+            {% endif %}
+            <div class="card-body d-flex flex-column">
+                <span class="chip mb-2">{{ (m.category or "")|capitalize }}</span>
+                <h5 class="card-title">{{ m.name }}</h5>
+                <p class="meta">{{ m.description }}</p>
+                <div class="price h4 mt-2 mb-3">{{ m.price|eur }}</div>
+                <div class="mt-auto">
+                    {% if data.session and data.session.role == 'client' %}
+                    <button class="btn btn-neon w-100" onclick="buyMerch('{{ m.id }}')">Comprar</button>
+                    {% elif data.session %}
+                    <button class="btn btn-ghost w-100" disabled>Solo los clientes pueden comprar</button>
+                    {% else %}
+                    <a href="/login" class="btn btn-neon w-100">Inicia sesión para comprar</a>
+                    {% endif %}
+                </div>
+            </div>
+        </div>
+    </div>
+    {% else %}
+    <div class="col-12">{{ ui.empty('bag', 'Muy pronto: estamos preparando el merch oficial.', '/tienda', 'Mientras tanto, mira los pases') }}</div>
+    {% endfor %}
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+    function buyMerch(merchId){
+        postJSON("/merch/buy", { merch_id: merchId, quantity: 1 }).then(d => {
+            if (d.success) { alert("¡Compra realizada! La verás en 'Mis compras'."); }
+            else { alert(d.error || "No se pudo completar la compra"); }
+        });
+    }
+</script>
+{% endblock %}

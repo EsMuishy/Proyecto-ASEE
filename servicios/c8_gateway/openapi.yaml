@@ -1,0 +1,3510 @@
+openapi: 3.0.3
+info:
+  contact:
+    name: Grupo Subsonic — ASEE 2026/27 (UEx)
+  description: |-
+    Punto de entrada único para los clientes: la web (cookie de sesión) y la app móvil (Bearer con el
+    ID token de Firebase). Autentica, construye el **contexto de seguridad** `{user_id, role}`, aplica el
+    **control de acceso por rol** según la matriz de permisos (memoria 7.3) y **compone** respuestas que
+    combinan varios componentes (patrón *Backend for Frontend*, ADR-04). Es el único componente expuesto
+    a Internet; C1–C7 solo aceptan tráfico de la red interna (memoria 3.5 y 7.2).
+
+    **Qué define este fichero:** las operaciones propias del gateway, es decir, la sesión, las
+    consultas y composiciones que usan las pantallas (memoria 4.8.1) y las acciones de cliente,
+    proveedor y administrador. Cada operación indica en `x-backend` a qué operación del componente
+    interno delega y, cuando la tiene, la interacción de la memoria (I-01 inicio de sesión, I-02 perfil,
+    I-03 eventos, I-04 detalle de evento, I-09 compra de entrada, I-10 alquileres, I-11 pedidos, I-13
+    estadísticas y recomendaciones).
+
+    **Encaminamiento al resto de componentes:** las demás operaciones no internas de C1–C7 (escaleta y su
+    gestión, I-14; cambio de rol, I-15; foto y métodos de pago; consentimiento; código QR;
+    recomendaciones personales; gestión de catálogo, espacios, abonos y merchandising) se publican a
+    través del gateway bajo `/api/v1/c1` … `/api/v1/c7`, como indica el segundo servidor de cada fichero.
+    C8 aplica la autenticación y la matriz de permisos antes de reenviarlas con el contexto de seguridad.
+
+    **Seguridad:** toda operación protegida comprueba identidad y rol antes de delegar (RN-C8-01) y el
+    `user_id` siempre sale de la sesión o del token verificado, nunca del cuerpo de la petición
+    (RN-C8-02). El administrador gestiona y resuelve, pero no compra ni alquila (ADR-12).
+
+    **Eventos de dominio que consume:** EV-02 RolCambiado, en `POST /domain-events`. Al recibirlo borra
+    todas las sesiones del usuario (índice `user_sessions`) y registra la revocación en `role_revocations`
+    para rechazar los Bearer emitidos antes del cambio (RN-C8-04, RN-C8-05, QAS-03).
+
+    **Componente:** C8 de la arquitectura de Subsonic Festival (ver memoria de la Práctica 1, sección 4.8).
+
+    **Convenciones:** JSON en UTF-8; fechas `YYYY-MM-DD` y fecha-hora ISO 8601; importes en euros; errores con el esquema `Error`. Las operaciones sin candado son públicas; `x-roles` indica los roles permitidos.
+  license:
+    name: Uso académico
+  title: Subsonic · C8 Front-end y API Gateway
+  version: 1.2.0
+  x-component: C8
+  x-domain-events-consumed:
+  - EV-02 RolCambiado
+servers:
+- description: API Gateway (C8) en desarrollo local
+  url: http://localhost:8000/api/v1
+security:
+- cookieAuth: []
+- bearerAuth: []
+tags:
+- description: Inicio y cierre de sesión.
+  name: Autenticación
+- description: Estado del servicio.
+  name: Sistema
+- description: Eventos del festival (C2 + C3 + C5).
+  name: Programación
+- description: Artistas y canciones (C3 + C7).
+  name: Catálogo
+- description: Espacios y alquileres (C4).
+  name: Espacios
+- description: "Abonos y merchandising (C5, C6)."
+  name: Tienda
+- description: Proveedores de servicios (C1).
+  name: Proveedores
+- description: Datos y compras del usuario autenticado.
+  name: Mi cuenta
+- description: Gestión y estadísticas (solo admin).
+  name: Administración
+- description: "Operaciones entre componentes, no expuestas a los clientes."
+  name: Interno
+paths:
+  /auth/session:
+    delete:
+      description: No requiere comunicación con otros componentes.
+      operationId: logout
+      responses:
+        "204":
+          description: Sesión cerrada y cookie eliminada.
+        "500":
+          content:
+            application/json:
+              example:
+                success: false
+                code: INTERNAL_ERROR
+                error: Error interno. Inténtelo más tarde.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Error inesperado del servidor.
+      security: []
+      summary: Cerrar sesión
+      tags:
+      - Autenticación
+      x-backend: —
+    post:
+      description: |-
+        Recibe el ID token obtenido en el navegador con Firebase Authentication. La cookie de sesión que se devuelve solo contiene un token aleatorio, ningún dato del usuario (RN-C8-03).
+
+        **Comunicación síncrona de tipo comando:** C8 → C1 · `POST /auth/session` (I-01). C1 verifica el token y, si el usuario no existía, lo da de alta.
+      operationId: login
+      requestBody:
+        content:
+          application/json:
+            example:
+              id_token: eyJhbGciOiJSUzI1NiIs...
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              example:
+                success: true
+                role: client
+              schema:
+                $ref: '#/components/schemas/LoginResult'
+          description: Sesión creada. Se envía la cookie `session_id`.
+          headers:
+            Set-Cookie:
+              description: '`session_id=<token>; HttpOnly; SameSite=Lax; Max-Age=3600`'
+              explode: false
+              schema:
+                type: string
+              style: simple
+        "400":
+          content:
+            application/json:
+              example:
+                success: false
+                code: VALIDATION_ERROR
+                error: El campo 'quantity' debe ser un entero mayor o igual que 1.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Petición mal formada o con datos no válidos.
+        "401":
+          content:
+            application/json:
+              example:
+                success: false
+                code: UNAUTHENTICATED
+                error: El ID token no es válido o ha caducado.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: El ID token no es válido o ha caducado.
+        "503":
+          content:
+            application/json:
+              example:
+                success: false
+                code: SERVICE_UNAVAILABLE
+                error: El servicio no está disponible en este momento. Inténtelo más
+                  tarde.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Un componente del que depende esta operación no está disponible;
+            no se ha hecho ningún cambio.
+      security: []
+      summary: Iniciar sesión con Firebase
+      tags:
+      - Autenticación
+      x-backend: C1 · POST /auth/session
+  /auth/demo-session:
+    post:
+      description: "Entra como `demo_client`, `demo_provider` o `demo_admin` sin credenciales.\
+        \ **Solo existe en modo demostración**, con datos en memoria y sin conexió\
+        n (RNF-04, QAS-08); en el despliegue con Firebase no está disponible y responde\
+        \ 404, de modo que no es una puerta trasera sobre datos reales (RN-C8-06,\
+        \ ADR-09). No requiere comunicación con otros componentes."
+      operationId: demoLogin
+      requestBody:
+        content:
+          application/json:
+            example:
+              role: client
+            schema:
+              $ref: '#/components/schemas/DemoLoginRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              example:
+                success: true
+                role: client
+              schema:
+                $ref: '#/components/schemas/LoginResult'
+          description: Sesión creada. Se envía la cookie `session_id`.
+          headers:
+            Set-Cookie:
+              description: '`session_id=<token>; HttpOnly; SameSite=Lax; Max-Age=3600`'
+              explode: false
+              schema:
+                type: string
+              style: simple
+        "400":
+          content:
+            application/json:
+              example:
+                success: false
+                code: VALIDATION_ERROR
+                error: El campo 'quantity' debe ser un entero mayor o igual que 1.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Petición mal formada o con datos no válidos.
+        "404":
+          content:
+            application/json:
+              example:
+                success: false
+                code: NOT_FOUND
+                error: El acceso de demostración solo existe en modo demostración.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: "El sistema no está en modo demostración: la operación no existe."
+      security: []
+      summary: Iniciar sesión de demostración
+      tags:
+      - Autenticación
+      x-backend: C1 · usuario demo_<rol> (solo modo demostración)
+  /status:
+    get:
+      description: C8 pregunta a cada microservicio (C1 a C7) si responde y lo devuelve
+        en el campo services; no necesita sesión.
+      operationId: getStatus
+      responses:
+        "200":
+          content:
+            application/json:
+              example:
+                app: Subsonic Festival
+                version: 1.2.0
+                mode: memory
+                firebase_login: false
+                services:
+                  c1: true
+                  c2: true
+                  c3: true
+                  c4: true
+                  c5: true
+                  c6: true
+                  c7: true
+                time: 2026-09-28T18:30:00+02:00
+              schema:
+                $ref: '#/components/schemas/Status'
+          description: Estado.
+        "500":
+          content:
+            application/json:
+              example:
+                success: false
+                code: INTERNAL_ERROR
+                error: Error interno. Inténtelo más tarde.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Error inesperado del servidor.
+      security: []
+      summary: Estado del servicio
+      tags:
+      - Sistema
+      x-backend: —
+  /events:
+    get:
+      description: '**Comunicación síncrona de tipo consulta:** C8 → C2 · `GET /events`
+        (I-03).'
+      operationId: listEvents
+      parameters:
+      - description: Subcadena del nombre.
+        example: belgium
+        explode: true
+        in: query
+        name: name
+        required: false
+        schema:
+          type: string
+        style: form
+      - description: Fecha mínima.
+        explode: true
+        in: query
+        name: date_from
+        required: false
+        schema:
+          format: date
+          type: string
+        style: form
+      - description: Fecha máxima.
+        explode: true
+        in: query
+        name: date_to
+        required: false
+        schema:
+          format: date
+          type: string
+        style: form
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/Event'
+                type: array
+          description: Eventos ordenados por fecha.
+        "400":
+          content:
+            application/json:
+              example:
+                success: false
+                code: VALIDATION_ERROR
+                error: El campo 'quantity' debe ser un entero mayor o igual que 1.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Petición mal formada o con datos no válidos.
+        "503":
+          content:
+            application/json:
+              example:
+                success: false
+                code: SERVICE_UNAVAILABLE
+                error: El servicio no está disponible en este momento. Inténtelo más
+                  tarde.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Un componente del que depende esta operación no está disponible;
+            no se ha hecho ningún cambio.
+      security: []
+      summary: Listar y buscar eventos
+      tags:
+      - Programación
+      x-backend: C2 · GET /events
+  /events/{event_id}:
+    get:
+      description: |-
+        Respuesta compuesta por el gateway a partir de tres componentes (interacción I-04).
+
+        **Comunicación síncrona de tipo consulta** con tres componentes:
+
+        - C8 → C2 · `GET /events/{event_id}`: datos del evento.
+        - C8 → C3 · `GET /artists?ids=…`: datos de los artistas del cartel, en una sola llamada.
+        - C8 → C5 · `GET /events/{event_id}/passes`: abonos a la venta.
+      operationId: getEventDetail
+      parameters:
+      - description: Evento.
+        example: event_belgium
+        explode: false
+        in: path
+        name: event_id
+        required: true
+        schema:
+          type: string
+        style: simple
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventDetail'
+          description: Evento con su cartel y sus abonos.
+        "404":
+          content:
+            application/json:
+              example:
+                success: false
+                code: NOT_FOUND
+                error: No existe ningún recurso con ese identificador.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: El recurso solicitado no existe.
+        "503":
+          content:
+            application/json:
+              example:
+                success: false
+                code: SERVICE_UNAVAILABLE
+                error: El servicio no está disponible en este momento. Inténtelo más
+                  tarde.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Un componente del que depende esta operación no está disponible;
+            no se ha hecho ningún cambio.
+      security: []
+      summary: Detalle de un evento
+      tags:
+      - Programación
+      x-backend: "C2 · GET /events/{event_id} + C3 · GET /artists?ids=… + C5 · GET\
+        \ /events/{event_id}/passes"
+  /artists:
+    get:
+      description: '**Comunicación síncrona de tipo consulta:** C8 → C3 · `GET /artists`.'
+      operationId: listArtists
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/Artist'
+                type: array
+          description: Artistas con número de canciones.
+        "503":
+          content:
+            application/json:
+              example:
+                success: false
+                code: SERVICE_UNAVAILABLE
+                error: El servicio no está disponible en este momento. Inténtelo más
+                  tarde.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Un componente del que depende esta operación no está disponible;
+            no se ha hecho ningún cambio.
+      security: []
+      summary: Listar artistas
+      tags:
+      - Catálogo
+      x-backend: C3 · GET /artists
+  /artists/{artist_id}:
+    get:
+      description: |-
+        **Comunicación síncrona de tipo consulta** con dos componentes, cuyas respuestas se combinan en una sola:
+
+        - C8 → C3 · `GET /artists/{artist_id}` y `GET /artists/{artist_id}/songs`: ficha y canciones del artista.
+        - C8 → C7 · `GET /recommendations/artists/{artist_id}` (I-13): artistas similares.
+      operationId: getArtistDetail
+      parameters:
+      - description: Artista.
+        example: artist_nova
+        explode: false
+        in: path
+        name: artist_id
+        required: true
+        schema:
+          type: string
+        style: simple
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArtistDetail'
+          description: "Artista, canciones y artistas recomendados."
+        "404":
+          content:
+            application/json:
+              example:
+                success: false
+                code: NOT_FOUND
+                error: No existe ningún recurso con ese identificador.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: El recurso solicitado no existe.
+        "503":
+          content:
+            application/json:
+              example:
+                success: false
+                code: SERVICE_UNAVAILABLE
+                error: El servicio no está disponible en este momento. Inténtelo más
+                  tarde.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Un componente del que depende esta operación no está disponible;
+            no se ha hecho ningún cambio.
+      security: []
+      summary: Detalle de un artista
+      tags:
+      - Catálogo
+      x-backend: "C3 · GET /artists/{id} + C3 · GET /artists/{id}/songs + C7 · GET\
+        \ /recommendations/artists/{id}"
+  /spaces:
+    get:
+      description: '**Comunicación síncrona de tipo consulta:** C8 → C4 · `GET /spaces`.'
+      operationId: listSpaces
+      parameters:
+      - description: Tipo de espacio.
+        explode: true
+        in: query
+        name: space_type
+        required: false
+        schema:
+          $ref: '#/components/schemas/SpaceType'
+        style: form
+      - description: Superficie máxima (m²).
+        explode: true
+        in: query
+        name: max_size
+        required: false
+        schema:
+          minimum: 0
+          type: number
+        style: form
+      - description: Subcadena de la ubicación.
+        explode: true
+        in: query
+        name: location
+        required: false
+        schema:
+          type: string
+        style: form
+      - description: Precio máximo (€).
+        explode: true
+        in: query
+        name: max_price
+        required: false
+        schema:
+          minimum: 0
+          type: number
+        style: form
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/Space'
+                type: array
+          description: Espacios.
+        "400":
+          content:
+            application/json:
+              example:
+                success: false
+                code: VALIDATION_ERROR
+                error: El campo 'quantity' debe ser un entero mayor o igual que 1.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Petición mal formada o con datos no válidos.
+        "503":
+          content:
+            application/json:
+              example:
+                success: false
+                code: SERVICE_UNAVAILABLE
+                error: El servicio no está disponible en este momento. Inténtelo más
+                  tarde.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Un componente del que depende esta operación no está disponible;
+            no se ha hecho ningún cambio.
+      security: []
+      summary: Listar y filtrar espacios
+      tags:
+      - Espacios
+      x-backend: C4 · GET /spaces
+  /spaces/{space_id}:
+    get:
+      description: "**Comunicación síncrona de tipo consulta:** C8 → C4 · `GET /spaces/{space_id}`."
+      operationId: getSpace
+      parameters:
+      - description: Espacio.
+        example: space1
+        explode: false
+        in: path
+        name: space_id
+        required: true
+        schema:
+          type: string
+        style: simple
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Space'
+          description: Espacio.
+        "404":
+          content:
+            application/json:
+              example:
+                success: false
+                code: NOT_FOUND
+                error: No existe ningún recurso con ese identificador.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: El recurso solicitado no existe.
+        "503":
+          content:
+            application/json:
+              example:
+                success: false
+                code: SERVICE_UNAVAILABLE
+                error: El servicio no está disponible en este momento. Inténtelo más
+                  tarde.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Un componente del que depende esta operación no está disponible;
+            no se ha hecho ningún cambio.
+      security: []
+      summary: Detalle de un espacio
+      tags:
+      - Espacios
+      x-backend: "C4 · GET /spaces/{space_id}"
+  /spaces/{space_id}/rentals:
+    post:
+      description: |-
+        **Comunicación síncrona de tipo comando:** C8 → C4 · `POST /spaces/{space_id}/rentals` (I-10). El mensaje opcional del proveedor se reenvía a C4, que lo guarda en `provider_comment`.
+
+        **Roles permitidos:** provider.
+      operationId: requestRental
+      parameters:
+      - description: Espacio.
+        example: space1
+        explode: false
+        in: path
+        name: space_id
+        required: true
+        schema:
+          type: string
+        style: simple
+      requestBody:
+        content:
+          application/json:
+            example:
+              comment: "Food truck de hamburguesas, 2 personas."
+            schema:
+              $ref: '#/components/schemas/requestRental_request'
+        required: false
+      responses:
+        "201":
+          content:
+            application/json:
+              example:
+                rental_id: rental_0001
+                space_id: space_ft_01
+                provider_id: u_prov01
+                status: pending
+                requested_at: 2026-05-02T10:00:00Z
+                resolved_at: null
+                resolved_by: null
+                comment: null
+                provider_comment: "Food truck de hamburguesas, 2 personas."
+              schema:
+                $ref: '#/components/schemas/Rental'
+          description: Solicitud registrada (`pending`); el espacio pasa a `requested`.
+        "400":
+          content:
+            application/json:
+              example:
+                success: false
+                code: VALIDATION_ERROR
+                error: El comentario no puede superar los 500 caracteres.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: El comentario supera los 500 caracteres.
+        "401":
+          content:
+            application/json:
+              example:
+                success: false
+                code: UNAUTHENTICATED
+                error: Se requiere un token de autenticación válido.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Falta la autenticación o el token no es válido.
+        "403":
+          content:
+            application/json:
+              example:
+                success: false
+                code: FORBIDDEN
+                error: Esta operación requiere el rol 'admin'.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: "Autenticado, pero el rol no permite esta operación."
+        "404":
+          content:
+            application/json:
+              example:
+                success: false
+                code: NOT_FOUND
+                error: No existe ningún recurso con ese identificador.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: El recurso solicitado no existe.
+        "409":
+          content:
+            application/json:
+              example:
+                success: false
+                code: CONFLICT
+                error: El espacio no está libre.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: "El espacio no está libre (RN-C4-01), es un escenario (RN-C4-03)\
+            \ o su evento no está publicado (RN-C4-06)."
+        "503":
+          content:
+            application/json:
+              example:
+                success: false
+                code: SERVICE_UNAVAILABLE
+                error: El servicio no está disponible en este momento. Inténtelo más
+                  tarde.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Un componente del que depende esta operación no está disponible;
+            no se ha hecho ningún cambio.
+      summary: Solicitar el alquiler de un espacio
+      tags:
+      - Espacios
+      x-roles:
+      - provider
+      x-backend: "C4 · POST /spaces/{space_id}/rentals"
+  /merch:
+    get:
+      description: '**Comunicación síncrona de tipo consulta:** C8 → C6 · `GET /merch`.'
+      operationId: listMerch
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/MerchItem'
+                type: array
+          description: Productos.
+        "503":
+          content:
+            application/json:
+              example:
+                success: false
+                code: SERVICE_UNAVAILABLE
+                error: El servicio no está disponible en este momento. Inténtelo más
+                  tarde.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Un componente del que depende esta operación no está disponible;
+            no se ha hecho ningún cambio.
+      security: []
+      summary: Listar productos de merchandising
+      tags:
+      - Tienda
+      x-backend: C6 · GET /merch
+  /tickets:
+    post:
+      description: |-
+        **Comunicación síncrona de tipo comando:** C8 → C5 · `POST /tickets` (I-09).
+
+        **Roles permitidos:** client.
+      operationId: buyTicket
+      requestBody:
+        content:
+          application/json:
+            example:
+              pass_id: pass1
+            schema:
+              $ref: '#/components/schemas/TicketPurchase'
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Ticket'
+          description: Entrada comprada.
+        "400":
+          content:
+            application/json:
+              example:
+                success: false
+                code: VALIDATION_ERROR
+                error: El campo 'quantity' debe ser un entero mayor o igual que 1.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Petición mal formada o con datos no válidos.
+        "401":
+          content:
+            application/json:
+              example:
+                success: false
+                code: UNAUTHENTICATED
+                error: Se requiere un token de autenticación válido.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Falta la autenticación o el token no es válido.
+        "403":
+          content:
+            application/json:
+              example:
+                success: false
+                code: FORBIDDEN
+                error: Esta operación requiere el rol 'admin'.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: "Autenticado, pero el rol no permite esta operación."
+        "404":
+          content:
+            application/json:
+              example:
+                success: false
+                code: NOT_FOUND
+                error: El abono no existe.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: El abono no existe.
+        "503":
+          content:
+            application/json:
+              example:
+                success: false
+                code: SERVICE_UNAVAILABLE
+                error: El servicio no está disponible en este momento. Inténtelo más
+                  tarde.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Un componente del que depende esta operación no está disponible;
+            no se ha hecho ningún cambio.
+      summary: Comprar una entrada
+      tags:
+      - Tienda
+      x-roles:
+      - client
+      x-backend: C5 · POST /tickets
+  /tickets/{ticket_id}/cancellation:
+    post:
+      description: |-
+        **Comunicación síncrona de tipo comando:** C8 → C5 · `POST /tickets/{ticket_id}/cancellation`.
+
+        **Roles permitidos:** client.
+      operationId: requestCancellation
+      parameters:
+      - description: Entrada.
+        example: ticket_demo1
+        explode: false
+        in: path
+        name: ticket_id
+        required: true
+        schema:
+          type: string
+        style: simple
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Ticket'
+          description: Cancelación solicitada.
+        "401":
+          content:
+            application/json:
+              example:
+                success: false
+                code: UNAUTHENTICATED
+                error: Se requiere un token de autenticación válido.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Falta la autenticación o el token no es válido.
+        "403":
+          content:
+            application/json:
+              example:
+                success: false
+                code: FORBIDDEN
+                error: Esta operación requiere el rol 'admin'.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: "Autenticado, pero el rol no permite esta operación."
+        "404":
+          content:
+            application/json:
+              example:
+                success: false
+                code: NOT_FOUND
+                error: La entrada no existe o no es tuya.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: La entrada no existe o no es tuya.
+        "409":
+          content:
+            application/json:
+              example:
+                success: false
+                code: CONFLICT
+                error: La entrada no está activa.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: La entrada no está activa.
+        "503":
+          content:
+            application/json:
+              example:
+                success: false
+                code: SERVICE_UNAVAILABLE
+                error: El servicio no está disponible en este momento. Inténtelo más
+                  tarde.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Un componente del que depende esta operación no está disponible;
+            no se ha hecho ningún cambio.
+      summary: Solicitar la cancelación de una entrada
+      tags:
+      - Tienda
+      x-roles:
+      - client
+      x-backend: "C5 · POST /tickets/{ticket_id}/cancellation"
+  /orders:
+    post:
+      description: |-
+        **Comunicación síncrona de tipo comando:** C8 → C6 · `POST /orders` (I-11).
+
+        **Roles permitidos:** client.
+      operationId: createOrder
+      requestBody:
+        content:
+          application/json:
+            example:
+              merch_id: merch1
+              quantity: 2
+            schema:
+              $ref: '#/components/schemas/OrderCreate'
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+          description: Pedido realizado.
+        "400":
+          content:
+            application/json:
+              example:
+                success: false
+                code: VALIDATION_ERROR
+                error: El campo 'quantity' debe ser un entero mayor o igual que 1.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Petición mal formada o con datos no válidos.
+        "401":
+          content:
+            application/json:
+              example:
+                success: false
+                code: UNAUTHENTICATED
+                error: Se requiere un token de autenticación válido.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Falta la autenticación o el token no es válido.
+        "403":
+          content:
+            application/json:
+              example:
+                success: false
+                code: FORBIDDEN
+                error: Esta operación requiere el rol 'admin'.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: "Autenticado, pero el rol no permite esta operación."
+        "404":
+          content:
+            application/json:
+              example:
+                success: false
+                code: NOT_FOUND
+                error: El producto no existe.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: El producto no existe.
+        "500":
+          content:
+            application/json:
+              example:
+                success: false
+                code: INTERNAL_ERROR
+                error: Error interno. Inténtelo más tarde.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Error inesperado del servidor.
+        "503":
+          content:
+            application/json:
+              example:
+                success: false
+                code: SERVICE_UNAVAILABLE
+                error: El servicio no está disponible en este momento. Inténtelo más
+                  tarde.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Un componente del que depende esta operación no está disponible;
+            no se ha hecho ningún cambio.
+      summary: Comprar merchandising
+      tags:
+      - Tienda
+      x-roles:
+      - client
+      x-backend: C6 · POST /orders
+  /providers:
+    get:
+      description: '**Comunicación síncrona de tipo consulta:** C8 → C1 · `GET /providers`.'
+      operationId: listProviders
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/ProviderPublic'
+                type: array
+          description: Proveedores.
+        "503":
+          content:
+            application/json:
+              example:
+                success: false
+                code: SERVICE_UNAVAILABLE
+                error: El servicio no está disponible en este momento. Inténtelo más
+                  tarde.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Un componente del que depende esta operación no está disponible;
+            no se ha hecho ningún cambio.
+      security: []
+      summary: Listar proveedores
+      tags:
+      - Proveedores
+      x-backend: C1 · GET /providers
+  /me:
+    get:
+      description: |-
+        **Comunicación síncrona de tipo consulta:** C8 → C1 · `GET /users/me` (I-02).
+
+        **Roles permitidos:** client, provider, admin.
+      operationId: getMe
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+          description: Perfil.
+        "401":
+          content:
+            application/json:
+              example:
+                success: false
+                code: UNAUTHENTICATED
+                error: Se requiere un token de autenticación válido.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Falta la autenticación o el token no es válido.
+        "503":
+          content:
+            application/json:
+              example:
+                success: false
+                code: SERVICE_UNAVAILABLE
+                error: El servicio no está disponible en este momento. Inténtelo más
+                  tarde.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Un componente del que depende esta operación no está disponible;
+            no se ha hecho ningún cambio.
+      summary: Mi perfil
+      tags:
+      - Mi cuenta
+      x-roles:
+      - client
+      - provider
+      - admin
+      x-backend: C1 · GET /users/me
+    patch:
+      description: |-
+        **Comunicación síncrona de tipo comando:** C8 → C1 · `PATCH /users/me` (I-02).
+
+        **Roles permitidos:** client, provider, admin.
+      operationId: updateMe
+      requestBody:
+        content:
+          application/json:
+            example:
+              name: Ana López
+            schema:
+              $ref: '#/components/schemas/UserUpdate'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+          description: Perfil actualizado.
+        "400":
+          content:
+            application/json:
+              example:
+                success: false
+                code: VALIDATION_ERROR
+                error: El campo 'quantity' debe ser un entero mayor o igual que 1.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Petición mal formada o con datos no válidos.
+        "401":
+          content:
+            application/json:
+              example:
+                success: false
+                code: UNAUTHENTICATED
+                error: Se requiere un token de autenticación válido.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Falta la autenticación o el token no es válido.
+        "404":
+          content:
+            application/json:
+              example:
+                success: false
+                code: NOT_FOUND
+                error: No existe ningún recurso con ese identificador.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: El recurso solicitado no existe.
+        "503":
+          content:
+            application/json:
+              example:
+                success: false
+                code: SERVICE_UNAVAILABLE
+                error: El servicio no está disponible en este momento. Inténtelo más
+                  tarde.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Un componente del que depende esta operación no está disponible;
+            no se ha hecho ningún cambio.
+      summary: Actualizar mi perfil
+      tags:
+      - Mi cuenta
+      x-roles:
+      - client
+      - provider
+      - admin
+      x-backend: C1 · PATCH /users/me
+  /me/tickets:
+    get:
+      description: |-
+        **Comunicación síncrona de tipo consulta:** C8 → C5 · `GET /tickets/me`.
+
+        **Roles permitidos:** client.
+      operationId: getMyTickets
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/Ticket'
+                type: array
+          description: Entradas.
+        "401":
+          content:
+            application/json:
+              example:
+                success: false
+                code: UNAUTHENTICATED
+                error: Se requiere un token de autenticación válido.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Falta la autenticación o el token no es válido.
+        "403":
+          content:
+            application/json:
+              example:
+                success: false
+                code: FORBIDDEN
+                error: Esta operación requiere el rol 'admin'.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: "Autenticado, pero el rol no permite esta operación."
+        "503":
+          content:
+            application/json:
+              example:
+                success: false
+                code: SERVICE_UNAVAILABLE
+                error: El servicio no está disponible en este momento. Inténtelo más
+                  tarde.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Un componente del que depende esta operación no está disponible;
+            no se ha hecho ningún cambio.
+      summary: Mis entradas
+      tags:
+      - Mi cuenta
+      x-roles:
+      - client
+      x-backend: C5 · GET /tickets/me
+  /me/orders:
+    get:
+      description: |-
+        **Comunicación síncrona de tipo consulta:** C8 → C6 · `GET /orders/me`.
+
+        **Roles permitidos:** client.
+      operationId: getMyOrders
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/Order'
+                type: array
+          description: Pedidos.
+        "401":
+          content:
+            application/json:
+              example:
+                success: false
+                code: UNAUTHENTICATED
+                error: Se requiere un token de autenticación válido.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Falta la autenticación o el token no es válido.
+        "403":
+          content:
+            application/json:
+              example:
+                success: false
+                code: FORBIDDEN
+                error: Esta operación requiere el rol 'admin'.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: "Autenticado, pero el rol no permite esta operación."
+        "503":
+          content:
+            application/json:
+              example:
+                success: false
+                code: SERVICE_UNAVAILABLE
+                error: El servicio no está disponible en este momento. Inténtelo más
+                  tarde.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Un componente del que depende esta operación no está disponible;
+            no se ha hecho ningún cambio.
+      summary: Mis pedidos de merchandising
+      tags:
+      - Mi cuenta
+      x-roles:
+      - client
+      x-backend: C6 · GET /orders/me
+  /me/rentals:
+    get:
+      description: |-
+        **Comunicación síncrona de tipo consulta:** C8 → C4 · `GET /rentals/me`.
+
+        **Roles permitidos:** provider.
+      operationId: getMyRentals
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/RentalDetail'
+                type: array
+          description: "Solicitudes del proveedor, con los datos del espacio."
+        "401":
+          content:
+            application/json:
+              example:
+                success: false
+                code: UNAUTHENTICATED
+                error: Se requiere un token de autenticación válido.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Falta la autenticación o el token no es válido.
+        "403":
+          content:
+            application/json:
+              example:
+                success: false
+                code: FORBIDDEN
+                error: Esta operación requiere el rol 'admin'.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: "Autenticado, pero el rol no permite esta operación."
+        "503":
+          content:
+            application/json:
+              example:
+                success: false
+                code: SERVICE_UNAVAILABLE
+                error: El servicio no está disponible en este momento. Inténtelo más
+                  tarde.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Un componente del que depende esta operación no está disponible;
+            no se ha hecho ningún cambio.
+      summary: Mis solicitudes y alquileres
+      tags:
+      - Mi cuenta
+      x-roles:
+      - provider
+      x-backend: C4 · GET /rentals/me
+  /admin/users:
+    get:
+      description: |-
+        **Comunicación síncrona de tipo consulta:** C8 → C1 · `GET /users`.
+
+        **Roles permitidos:** admin.
+      operationId: adminListUsers
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/UserSummary'
+                type: array
+          description: Usuarios.
+        "401":
+          content:
+            application/json:
+              example:
+                success: false
+                code: UNAUTHENTICATED
+                error: Se requiere un token de autenticación válido.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Falta la autenticación o el token no es válido.
+        "403":
+          content:
+            application/json:
+              example:
+                success: false
+                code: FORBIDDEN
+                error: Esta operación requiere el rol 'admin'.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: "Autenticado, pero el rol no permite esta operación."
+        "503":
+          content:
+            application/json:
+              example:
+                success: false
+                code: SERVICE_UNAVAILABLE
+                error: El servicio no está disponible en este momento. Inténtelo más
+                  tarde.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Un componente del que depende esta operación no está disponible;
+            no se ha hecho ningún cambio.
+      summary: Listar usuarios
+      tags:
+      - Administración
+      x-roles:
+      - admin
+      x-backend: C1 · GET /users
+  /admin/cancellations:
+    get:
+      description: |-
+        **Comunicación síncrona de tipo consulta:** C8 → C5 · `GET /cancellations`.
+
+        **Roles permitidos:** admin.
+      operationId: adminListCancellations
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/Ticket'
+                type: array
+          description: Entradas con cancelación solicitada.
+        "401":
+          content:
+            application/json:
+              example:
+                success: false
+                code: UNAUTHENTICATED
+                error: Se requiere un token de autenticación válido.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Falta la autenticación o el token no es válido.
+        "403":
+          content:
+            application/json:
+              example:
+                success: false
+                code: FORBIDDEN
+                error: Esta operación requiere el rol 'admin'.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: "Autenticado, pero el rol no permite esta operación."
+        "503":
+          content:
+            application/json:
+              example:
+                success: false
+                code: SERVICE_UNAVAILABLE
+                error: El servicio no está disponible en este momento. Inténtelo más
+                  tarde.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Un componente del que depende esta operación no está disponible;
+            no se ha hecho ningún cambio.
+      summary: Cancelaciones pendientes
+      tags:
+      - Administración
+      x-roles:
+      - admin
+      x-backend: C5 · GET /cancellations
+  /admin/cancellations/{ticket_id}/resolution:
+    post:
+      description: |-
+        **Comunicación síncrona de tipo comando:** C8 → C5 · `POST /tickets/{ticket_id}/cancellation/resolution`.
+
+        **Roles permitidos:** admin.
+      operationId: adminResolveCancellation
+      parameters:
+      - description: Entrada.
+        example: ticket_demo1
+        explode: false
+        in: path
+        name: ticket_id
+        required: true
+        schema:
+          type: string
+        style: simple
+      requestBody:
+        content:
+          application/json:
+            example:
+              approve: true
+            schema:
+              $ref: '#/components/schemas/Resolution'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Ticket'
+          description: Entrada tras la resolución.
+        "400":
+          content:
+            application/json:
+              example:
+                success: false
+                code: VALIDATION_ERROR
+                error: El campo 'quantity' debe ser un entero mayor o igual que 1.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Petición mal formada o con datos no válidos.
+        "401":
+          content:
+            application/json:
+              example:
+                success: false
+                code: UNAUTHENTICATED
+                error: Se requiere un token de autenticación válido.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Falta la autenticación o el token no es válido.
+        "403":
+          content:
+            application/json:
+              example:
+                success: false
+                code: FORBIDDEN
+                error: Esta operación requiere el rol 'admin'.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: "Autenticado, pero el rol no permite esta operación."
+        "404":
+          content:
+            application/json:
+              example:
+                success: false
+                code: NOT_FOUND
+                error: No existe ningún recurso con ese identificador.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: El recurso solicitado no existe.
+        "409":
+          content:
+            application/json:
+              example:
+                success: false
+                code: CONFLICT
+                error: La entrada no tiene una cancelación pendiente.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: La entrada no tiene una cancelación pendiente.
+        "503":
+          content:
+            application/json:
+              example:
+                success: false
+                code: SERVICE_UNAVAILABLE
+                error: El servicio no está disponible en este momento. Inténtelo más
+                  tarde.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Un componente del que depende esta operación no está disponible;
+            no se ha hecho ningún cambio.
+      summary: Resolver una cancelación
+      tags:
+      - Administración
+      x-roles:
+      - admin
+      x-backend: "C5 · POST /tickets/{ticket_id}/cancellation/resolution"
+  /admin/rentals:
+    get:
+      description: |-
+        **Comunicación síncrona de tipo consulta:** C8 → C4 · `GET /rentals?status=pending`.
+
+        **Roles permitidos:** admin.
+      operationId: adminListRentals
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/RentalDetail'
+                type: array
+          description: "Solicitudes pendientes de resolver, con los datos del espacio."
+        "401":
+          content:
+            application/json:
+              example:
+                success: false
+                code: UNAUTHENTICATED
+                error: Se requiere un token de autenticación válido.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Falta la autenticación o el token no es válido.
+        "403":
+          content:
+            application/json:
+              example:
+                success: false
+                code: FORBIDDEN
+                error: Esta operación requiere el rol 'admin'.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: "Autenticado, pero el rol no permite esta operación."
+        "503":
+          content:
+            application/json:
+              example:
+                success: false
+                code: SERVICE_UNAVAILABLE
+                error: El servicio no está disponible en este momento. Inténtelo más
+                  tarde.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Un componente del que depende esta operación no está disponible;
+            no se ha hecho ningún cambio.
+      summary: Alquileres pendientes
+      tags:
+      - Administración
+      x-roles:
+      - admin
+      x-backend: C4 · GET /rentals?status=pending
+  /admin/rentals/{rental_id}/resolution:
+    post:
+      description: |-
+        **Comunicación síncrona de tipo comando:** C8 → C4 · `POST /rentals/{rental_id}/resolution` (I-10). Se resuelve por `rental_id` porque `rentals` es la fuente de verdad del alquiler (RN-C4-05); el `user_id` del administrador viaja en el contexto de seguridad y C4 lo guarda en `resolved_by`.
+
+        **Roles permitidos:** admin.
+      operationId: adminResolveRental
+      parameters:
+      - description: Solicitud de alquiler (C4).
+        example: rental_0001
+        explode: false
+        in: path
+        name: rental_id
+        required: true
+        schema:
+          type: string
+        style: simple
+      requestBody:
+        content:
+          application/json:
+            example:
+              approve: true
+            schema:
+              $ref: '#/components/schemas/Resolution'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RentalDetail'
+          description: "Solicitud tras la resolución, con el espacio actualizado (`rented`\
+            \ o `free`)."
+        "400":
+          content:
+            application/json:
+              example:
+                success: false
+                code: VALIDATION_ERROR
+                error: El campo 'quantity' debe ser un entero mayor o igual que 1.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Petición mal formada o con datos no válidos.
+        "401":
+          content:
+            application/json:
+              example:
+                success: false
+                code: UNAUTHENTICATED
+                error: Se requiere un token de autenticación válido.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Falta la autenticación o el token no es válido.
+        "403":
+          content:
+            application/json:
+              example:
+                success: false
+                code: FORBIDDEN
+                error: Esta operación requiere el rol 'admin'.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: "Autenticado, pero el rol no permite esta operación."
+        "404":
+          content:
+            application/json:
+              example:
+                success: false
+                code: NOT_FOUND
+                error: No existe ningún recurso con ese identificador.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: El recurso solicitado no existe.
+        "409":
+          content:
+            application/json:
+              example:
+                success: false
+                code: CONFLICT
+                error: La solicitud no está pendiente.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: La solicitud no está pendiente o su evento ha finalizado.
+        "503":
+          content:
+            application/json:
+              example:
+                success: false
+                code: SERVICE_UNAVAILABLE
+                error: El servicio no está disponible en este momento. Inténtelo más
+                  tarde.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Un componente del que depende esta operación no está disponible;
+            no se ha hecho ningún cambio.
+      summary: Resolver un alquiler
+      tags:
+      - Administración
+      x-roles:
+      - admin
+      x-backend: "C4 · POST /rentals/{rental_id}/resolution"
+  /stats:
+    get:
+      description: |-
+        **Comunicación síncrona de tipo consulta:** C8 → C7 · `GET /stats/summary` (I-13).
+
+        **Roles permitidos:** admin.
+      operationId: getStats
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatsSummary'
+          description: Resumen de estadísticas.
+        "401":
+          content:
+            application/json:
+              example:
+                success: false
+                code: UNAUTHENTICATED
+                error: Se requiere un token de autenticación válido.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Falta la autenticación o el token no es válido.
+        "403":
+          content:
+            application/json:
+              example:
+                success: false
+                code: FORBIDDEN
+                error: Esta operación requiere el rol 'admin'.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: "Autenticado, pero el rol no permite esta operación."
+        "503":
+          content:
+            application/json:
+              example:
+                success: false
+                code: SERVICE_UNAVAILABLE
+                error: El servicio no está disponible en este momento. Inténtelo más
+                  tarde.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Un componente del que depende esta operación no está disponible;
+            no se ha hecho ningún cambio.
+      summary: Estadísticas globales
+      tags:
+      - Administración
+      x-roles:
+      - admin
+      x-backend: C7 · GET /stats/summary
+  /domain-events:
+    post:
+      description: |-
+        Recibe EV-02 RolCambiado de C1. Borra todas las sesiones del usuario mediante el índice `user_sessions` y registra en `role_revocations` el instante del cambio (`occurred_at`), la versión del usuario y una caducidad de una hora: hasta entonces se rechaza con 401 cualquier Bearer cuyo `iat` sea anterior (RN-C8-04, RN-C8-05). Su siguiente petición le obliga a autenticarse con el rol nuevo. Un mensaje con versión menor o igual a la guardada se descarta y se responde igualmente 204 (ADR-17).
+
+        Es una comunicación asíncrona por eventos: no hace llamadas síncronas a otros componentes.
+
+        **Uso interno:** solo accesible desde la red interna para el publicador o el broker (memoria 7.2).
+      operationId: ingestDomainEvent
+      requestBody:
+        content:
+          application/json:
+            example:
+              event_uuid: 3e7a9c1b-5d2f-4a8e-9b60-c1d2e3f4a5b6
+              type: RolCambiado
+              version: 1
+              occurred_at: 2026-10-01T11:00:00Z
+              source: C1
+              aggregate_id: u_7Hq2LmX9
+              aggregate_version: 4
+              data:
+                user_id: u_7Hq2LmX9
+                old_role: admin
+                new_role: client
+            schema:
+              $ref: '#/components/schemas/DomainEvent'
+        required: true
+      responses:
+        "204":
+          description: "Evento aceptado (memoria, Anexo B). También se responde 204\
+            \ si era un duplicado o una versión ya aplicada: la operación es idempotente\
+            \ y el publicador no debe reintentar."
+        "400":
+          content:
+            application/json:
+              example:
+                success: false
+                code: VALIDATION_ERROR
+                error: Tipo de evento no admitido por este componente.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: "El sobre no es válido, el tipo de evento no lo consume este\
+            \ componente o la versión del contrato no está soportada."
+        "401":
+          content:
+            application/json:
+              example:
+                success: false
+                code: UNAUTHENTICATED
+                error: Se requiere un token de autenticación válido.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Falta la autenticación o el token no es válido.
+      security:
+      - brokerAuth: []
+      summary: Recibir un evento de dominio
+      tags:
+      - Interno
+      x-internal-subsonic: true
+components:
+  responses:
+    BadRequest:
+      content:
+        application/json:
+          example:
+            success: false
+            code: VALIDATION_ERROR
+            error: El campo 'quantity' debe ser un entero mayor o igual que 1.
+          schema:
+            $ref: '#/components/schemas/Error'
+      description: Petición mal formada o con datos no válidos.
+    Unauthorized:
+      content:
+        application/json:
+          example:
+            success: false
+            code: UNAUTHENTICATED
+            error: Se requiere un token de autenticación válido.
+          schema:
+            $ref: '#/components/schemas/Error'
+      description: Falta la autenticación o el token no es válido.
+    Forbidden:
+      content:
+        application/json:
+          example:
+            success: false
+            code: FORBIDDEN
+            error: Esta operación requiere el rol 'admin'.
+          schema:
+            $ref: '#/components/schemas/Error'
+      description: "Autenticado, pero el rol no permite esta operación."
+    NotFound:
+      content:
+        application/json:
+          example:
+            success: false
+            code: NOT_FOUND
+            error: No existe ningún recurso con ese identificador.
+          schema:
+            $ref: '#/components/schemas/Error'
+      description: El recurso solicitado no existe.
+    InternalError:
+      content:
+        application/json:
+          example:
+            success: false
+            code: INTERNAL_ERROR
+            error: Error interno. Inténtelo más tarde.
+          schema:
+            $ref: '#/components/schemas/Error'
+      description: Error inesperado del servidor.
+    ServiceUnavailable:
+      content:
+        application/json:
+          example:
+            success: false
+            code: SERVICE_UNAVAILABLE
+            error: El servicio no está disponible en este momento. Inténtelo más tarde.
+          schema:
+            $ref: '#/components/schemas/Error'
+      description: Un componente del que depende esta operación no está disponible;
+        no se ha hecho ningún cambio.
+  schemas:
+    Error:
+      description: Formato común de error de todos los componentes.
+      example:
+        code: NOT_FOUND
+        success: false
+        details:
+          key: ""
+        error: No existe el recurso.
+      properties:
+        success:
+          description: Siempre false en una respuesta de error.
+          example: false
+          title: success
+          type: boolean
+        code:
+          description: "Código de error estable, útil para el cliente."
+          example: NOT_FOUND
+          title: code
+          type: string
+        error:
+          description: Mensaje legible para una persona.
+          example: No existe el recurso.
+          title: error
+          type: string
+        details:
+          additionalProperties: true
+          description: Información adicional (p. ej. campos no válidos).
+          nullable: true
+          title: details
+          type: object
+      required:
+      - code
+      - error
+      - success
+      title: Error
+      type: object
+    Role:
+      description: Rol.
+      enum:
+      - client
+      - provider
+      - admin
+      example: client
+      title: Role
+      type: string
+    SpaceType:
+      description: Tipo de espacio.
+      enum:
+      - escenario
+      - food truck
+      - bebida
+      - merchandising
+      - entretenimiento
+      - vip
+      - camping
+      example: food truck
+      title: SpaceType
+      type: string
+    LoginRequest:
+      example:
+        id_token: id_token
+      properties:
+        id_token:
+          description: ID token de Firebase Authentication.
+          title: id_token
+          type: string
+      required:
+      - id_token
+      title: LoginRequest
+      type: object
+    DemoLoginRequest:
+      example:
+        role: client
+      properties:
+        role:
+          $ref: '#/components/schemas/Role'
+      required:
+      - role
+      title: DemoLoginRequest
+      type: object
+    LoginResult:
+      example:
+        role: client
+        success: true
+      properties:
+        success:
+          description: true si la operación ha ido bien.
+          example: true
+          title: success
+          type: boolean
+        role:
+          $ref: '#/components/schemas/Role'
+      required:
+      - role
+      - success
+      title: LoginResult
+      type: object
+    Status:
+      example:
+        app: app
+        mode: firebase
+        services:
+          c3: true
+          c4: true
+          c5: true
+          c6: true
+          c7: true
+          c1: true
+          c2: true
+        time: 2000-01-23T04:56:07.000+00:00
+        version: version
+        firebase_login: true
+      properties:
+        app:
+          description: Nombre de la aplicación.
+          title: app
+          type: string
+        version:
+          description: Versión desplegada.
+          title: version
+          type: string
+        mode:
+          description: "Modo de despliegue: `firebase` (datos reales) o `memory` (modo\
+            \ demostración sin conexión, RNF-04)."
+          enum:
+          - firebase
+          - memory
+          title: mode
+          type: string
+        firebase_login:
+          description: true si el inicio de sesión con Firebase Authentication está
+            disponible (falso en modo demostración).
+          title: firebase_login
+          type: boolean
+        services:
+          $ref: '#/components/schemas/Status_services'
+        time:
+          description: Hora del servidor.
+          format: date-time
+          title: time
+          type: string
+      required:
+      - app
+      - mode
+      - time
+      title: Status
+      type: object
+    Event:
+      example:
+        date: 2000-01-23
+        end_date: 2000-01-23
+        image: image
+        event_id: event_belgium
+        artists:
+        - artists
+        - artists
+        price: 0.8008281904610115
+        name: name
+        description: description
+        location: location
+        services:
+        - services
+        - services
+        status: draft
+      properties:
+        event_id:
+          description: Identificador del evento. Pertenece a C2 (Escaleta) y aquí
+            se usa solo como referencia.
+          example: event_belgium
+          title: event_id
+          type: string
+        name:
+          description: Nombre del evento.
+          title: name
+          type: string
+        date:
+          description: Fecha de inicio del evento.
+          format: date
+          title: date
+          type: string
+        end_date:
+          description: Fecha de fin del evento (igual o posterior a `date`).
+          format: date
+          nullable: true
+          title: end_date
+          type: string
+        location:
+          description: Ciudad y país donde se celebra el evento.
+          nullable: true
+          title: location
+          type: string
+        description:
+          description: Descripción del evento.
+          nullable: true
+          title: description
+          type: string
+        image:
+          description: URL de la imagen que se muestra en la web.
+          nullable: true
+          title: image
+          type: string
+        price:
+          description: Precio orientativo desde (€).
+          format: double
+          nullable: true
+          title: price
+          type: number
+        services:
+          description: "Servicios generales del evento (zonas de comida, camping…\
+            )."
+          items:
+            type: string
+          title: services
+          type: array
+        artists:
+          description: Artistas que actúan en el evento.
+          items:
+            type: string
+          title: artists
+          type: array
+        status:
+          description: "Estado del evento: borrador, publicado o finalizado."
+          enum:
+          - draft
+          - published
+          - finished
+          title: status
+          type: string
+      required:
+      - date
+      - event_id
+      - name
+      - status
+      title: Event
+      type: object
+    Pass:
+      example:
+        pass_id: pass1
+        event_id: event_id
+        price: 0.6027456183070403
+        quota: 1
+        name: name
+        available: 0
+        description: description
+        services:
+        - services
+        - services
+      properties:
+        pass_id:
+          description: Identificador del abono. Pertenece a C5 (Entradas) y aquí se
+            usa solo como referencia.
+          example: pass1
+          title: pass_id
+          type: string
+        event_id:
+          description: Identificador del evento. Pertenece a C2 (Escaleta) y aquí
+            se usa solo como referencia.
+          title: event_id
+          type: string
+        name:
+          description: Nombre comercial del abono.
+          title: name
+          type: string
+        price:
+          description: Precio del abono en euros.
+          format: double
+          minimum: 0
+          title: price
+          type: number
+        services:
+          description: "Servicios que incluye el abono (acceso, zona VIP…)."
+          items:
+            type: string
+          title: services
+          type: array
+        description:
+          description: Qué incluye el abono.
+          nullable: true
+          title: description
+          type: string
+        quota:
+          description: "Número máximo de entradas de este abono: suma de los sub-cupos\
+            \ de sus fragmentos (RN-C5-05, ADR-18). Siempre es un entero; no hay abonos\
+            \ sin límite."
+          format: int32
+          minimum: 1
+          title: quota
+          type: integer
+        available:
+          description: "Entradas que quedan: suma de `quota − sold` de todos los fragmentos."
+          format: int32
+          minimum: 0
+          title: available
+          type: integer
+      required:
+      - available
+      - event_id
+      - name
+      - pass_id
+      - price
+      - quota
+      title: Pass
+      type: object
+    Artist:
+      example:
+        image: image
+        musicgenre: musicgenre
+        spotify_id: spotify_id
+        name: name
+        num_songs: 0
+        description: description
+        artist_id: artist_nova
+      properties:
+        artist_id:
+          description: Identificador del artista. Pertenece a C3 (Catálogo) y aquí
+            se usa solo como referencia.
+          example: artist_nova
+          title: artist_id
+          type: string
+        name:
+          description: Nombre artístico.
+          title: name
+          type: string
+        musicgenre:
+          description: Género musical (identificador de `/genres`).
+          nullable: true
+          title: musicgenre
+          type: string
+        description:
+          description: Biografía breve del artista.
+          nullable: true
+          title: description
+          type: string
+        image:
+          description: URL de la imagen que se muestra en la web.
+          nullable: true
+          title: image
+          type: string
+        spotify_id:
+          description: "Identificador del artista en Spotify, para enlazar su perfil."
+          nullable: true
+          title: spotify_id
+          type: string
+        num_songs:
+          description: Número de canciones del artista en el catálogo.
+          format: int32
+          minimum: 0
+          title: num_songs
+          type: integer
+      required:
+      - artist_id
+      - name
+      title: Artist
+      type: object
+    Song:
+      example:
+        duration: duration
+        song_id: song_id
+        musicgenre: musicgenre
+        author: author
+        album: album
+        release: release
+        preview_url: preview_url
+        created_at: created_at
+        title: title
+        artist_id: artist_id
+      properties:
+        song_id:
+          description: Identificador de la canción. Pertenece a C3 (Catálogo) y aquí
+            se usa solo como referencia.
+          title: song_id
+          type: string
+        artist_id:
+          description: Identificador del artista. Pertenece a C3 (Catálogo) y aquí
+            se usa solo como referencia.
+          title: artist_id
+          type: string
+        title:
+          description: Título de la canción.
+          title: title
+          type: string
+        author:
+          description: Autor o autores de la canción.
+          nullable: true
+          title: author
+          type: string
+        album:
+          description: Álbum en el que se publicó.
+          nullable: true
+          title: album
+          type: string
+        musicgenre:
+          description: Género musical (identificador de `/genres`).
+          nullable: true
+          title: musicgenre
+          type: string
+        duration:
+          description: Duración de la canción (`mm:ss`).
+          nullable: true
+          title: duration
+          type: string
+        release:
+          description: Año de publicación.
+          nullable: true
+          title: release
+          type: string
+        preview_url:
+          description: URL de una muestra de audio de la canción.
+          nullable: true
+          title: preview_url
+          type: string
+        created_at:
+          description: Fecha y hora de alta del registro.
+          nullable: true
+          title: created_at
+          type: string
+      required:
+      - artist_id
+      - song_id
+      - title
+      title: Song
+      type: object
+    EventDetail:
+      example:
+        passes:
+        - pass_id: pass1
+          event_id: event_id
+          price: 0.6027456183070403
+          quota: 1
+          name: name
+          available: 0
+          description: description
+          services:
+          - services
+          - services
+        - pass_id: pass1
+          event_id: event_id
+          price: 0.6027456183070403
+          quota: 1
+          name: name
+          available: 0
+          description: description
+          services:
+          - services
+          - services
+        artists:
+        - image: image
+          musicgenre: musicgenre
+          spotify_id: spotify_id
+          name: name
+          num_songs: 0
+          description: description
+          artist_id: artist_nova
+        - image: image
+          musicgenre: musicgenre
+          spotify_id: spotify_id
+          name: name
+          num_songs: 0
+          description: description
+          artist_id: artist_nova
+        event:
+          date: 2000-01-23
+          end_date: 2000-01-23
+          image: image
+          event_id: event_belgium
+          artists:
+          - artists
+          - artists
+          price: 0.8008281904610115
+          name: name
+          description: description
+          location: location
+          services:
+          - services
+          - services
+          status: draft
+      properties:
+        event:
+          $ref: '#/components/schemas/Event'
+        artists:
+          description: Artistas que actúan en el evento.
+          items:
+            $ref: '#/components/schemas/Artist'
+          title: artists
+          type: array
+        passes:
+          description: Abonos a la venta del evento.
+          items:
+            $ref: '#/components/schemas/Pass'
+          title: passes
+          type: array
+      required:
+      - artists
+      - event
+      - passes
+      title: EventDetail
+      type: object
+    ArtistDetail:
+      example:
+        artist:
+          image: image
+          musicgenre: musicgenre
+          spotify_id: spotify_id
+          name: name
+          num_songs: 0
+          description: description
+          artist_id: artist_nova
+        songs:
+        - duration: duration
+          song_id: song_id
+          musicgenre: musicgenre
+          author: author
+          album: album
+          release: release
+          preview_url: preview_url
+          created_at: created_at
+          title: title
+          artist_id: artist_id
+        - duration: duration
+          song_id: song_id
+          musicgenre: musicgenre
+          author: author
+          album: album
+          release: release
+          preview_url: preview_url
+          created_at: created_at
+          title: title
+          artist_id: artist_id
+        recommendations:
+        - image: image
+          musicgenre: musicgenre
+          spotify_id: spotify_id
+          name: name
+          num_songs: 0
+          description: description
+          artist_id: artist_nova
+        - image: image
+          musicgenre: musicgenre
+          spotify_id: spotify_id
+          name: name
+          num_songs: 0
+          description: description
+          artist_id: artist_nova
+      properties:
+        artist:
+          $ref: '#/components/schemas/Artist'
+        songs:
+          description: Canciones del artista.
+          items:
+            $ref: '#/components/schemas/Song'
+          title: songs
+          type: array
+        recommendations:
+          description: Artistas similares (C7).
+          items:
+            $ref: '#/components/schemas/Artist'
+          title: recommendations
+          type: array
+      required:
+      - artist
+      - recommendations
+      - songs
+      title: ArtistDetail
+      type: object
+    Space:
+      example:
+        included_services:
+        - included_services
+        - included_services
+        event_id: event_id
+        rented_by: rented_by
+        size: 0.08008281904610115
+        price: 0.14658129805029452
+        space_type: food truck
+        event_name: event_name
+        location: location
+        space_id: space1
+        dimensions: dimensions
+        capacity: 0
+        status: free
+      properties:
+        space_id:
+          description: Identificador del espacio. Pertenece a C4 (Espacios) y aquí
+            se usa solo como referencia.
+          example: space1
+          title: space_id
+          type: string
+        event_id:
+          description: Identificador del evento. Pertenece a C2 (Escaleta) y aquí
+            se usa solo como referencia.
+          title: event_id
+          type: string
+        event_name:
+          description: "Nombre del evento, copiado al crear el registro para no depender\
+            \ de C2 al mostrarlo."
+          nullable: true
+          title: event_name
+          type: string
+        space_type:
+          $ref: '#/components/schemas/SpaceType'
+        location:
+          description: Zona del recinto donde está el espacio.
+          nullable: true
+          title: location
+          type: string
+        dimensions:
+          description: "Medidas del espacio, en texto libre (p. ej. `6x3 m`)."
+          nullable: true
+          title: dimensions
+          type: string
+        size:
+          description: Superficie del espacio en metros cuadrados.
+          format: double
+          minimum: 0
+          nullable: true
+          title: size
+          type: number
+        capacity:
+          description: Aforo máximo de personas del espacio.
+          format: int32
+          minimum: 0
+          nullable: true
+          title: capacity
+          type: integer
+        price:
+          description: Precio del alquiler del espacio en euros.
+          format: double
+          minimum: 0
+          title: price
+          type: number
+        included_services:
+          description: "Servicios que incluye el alquiler (luz, agua, mobiliario…\
+            )."
+          items:
+            type: string
+          title: included_services
+          type: array
+        status:
+          description: "Estado del espacio: libre, solicitado o alquilado."
+          enum:
+          - free
+          - requested
+          - rented
+          title: status
+          type: string
+        rented_by:
+          description: Nombre del proveedor que tiene alquilado el espacio; nulo si
+            está libre.
+          nullable: true
+          title: rented_by
+          type: string
+      required:
+      - event_id
+      - price
+      - space_id
+      - space_type
+      - status
+      title: Space
+      type: object
+    MerchItem:
+      example:
+        image: image
+        price: 0.08008281904610115
+        name: name
+        description: description
+        merch_id: merch1
+        category: category
+        stock: 0
+      properties:
+        merch_id:
+          description: Identificador del producto. Pertenece a C6 (Merchandising)
+            y aquí se usa solo como referencia.
+          example: merch1
+          title: merch_id
+          type: string
+        name:
+          description: Nombre del producto.
+          title: name
+          type: string
+        category:
+          description: "Categoría del producto (ropa, vinilo, accesorio…)."
+          nullable: true
+          title: category
+          type: string
+        price:
+          description: Precio unitario en euros.
+          format: double
+          minimum: 0
+          title: price
+          type: number
+        stock:
+          description: "Unidades disponibles en almacén (nunca negativo, RN-C6-02)."
+          format: int32
+          minimum: 0
+          title: stock
+          type: integer
+        description:
+          description: Descripción del producto.
+          nullable: true
+          title: description
+          type: string
+        image:
+          description: URL de la imagen que se muestra en la web.
+          nullable: true
+          title: image
+          type: string
+      required:
+      - merch_id
+      - name
+      - price
+      - stock
+      title: MerchItem
+      type: object
+    TicketPurchase:
+      example:
+        pass_id: pass1
+      properties:
+        pass_id:
+          description: Identificador del abono. Pertenece a C5 (Entradas) y aquí se
+            usa solo como referencia.
+          example: pass1
+          title: pass_id
+          type: string
+      required:
+      - pass_id
+      title: TicketPurchase
+      type: object
+    Ticket:
+      example:
+        event_id: event_id
+        pass_id: pass_id
+        pass_name: pass_name
+        user_id: user_id
+        price: 0.08008281904610115
+        event_date: 2026-07-24
+        event_name: event_name
+        qr_code: qr_code
+        ticket_id: ticket_id
+        purchase_date: 2000-01-23T04:56:07.000+00:00
+        status: active
+      properties:
+        ticket_id:
+          description: Identificador de la entrada. Pertenece a C5 (Entradas) y aquí
+            se usa solo como referencia.
+          title: ticket_id
+          type: string
+        user_id:
+          description: Identificador del usuario. Pertenece a C1 (Usuarios) y aquí
+            se usa solo como referencia.
+          title: user_id
+          type: string
+        event_id:
+          description: Identificador del evento. Pertenece a C2 (Escaleta) y aquí
+            se usa solo como referencia.
+          title: event_id
+          type: string
+        pass_id:
+          description: Identificador del abono. Pertenece a C5 (Entradas) y aquí se
+            usa solo como referencia.
+          title: pass_id
+          type: string
+        event_name:
+          description: "Nombre del evento, copiado al crear el registro para no depender\
+            \ de C2 al mostrarlo."
+          title: event_name
+          type: string
+        pass_name:
+          description: "Nombre del abono, copiado en el momento de la compra."
+          title: pass_name
+          type: string
+        price:
+          description: "Precio pagado en euros, copiado del abono en el momento de\
+            \ la compra."
+          format: double
+          minimum: 0
+          title: price
+          type: number
+        purchase_date:
+          description: Fecha y hora de la compra.
+          format: date-time
+          title: purchase_date
+          type: string
+        status:
+          description: "Estado de la entrada: activa, cancelación solicitada o cancelada."
+          enum:
+          - active
+          - cancellation_requested
+          - cancelled
+          title: status
+          type: string
+        qr_code:
+          description: Código para el control de acceso; nulo si aún no se ha generado.
+          nullable: true
+          title: qr_code
+          type: string
+        event_date:
+          description: "Copia de la fecha de inicio del evento en el momento de la\
+            \ compra (memoria, 5.4). Permite aplicar el plazo de cancelación (RN-C5-03)\
+            \ sin consultar a C2."
+          example: 2026-07-24
+          format: date
+          title: event_date
+          type: string
+      required:
+      - event_date
+      - event_id
+      - pass_id
+      - price
+      - purchase_date
+      - status
+      - ticket_id
+      - user_id
+      title: Ticket
+      type: object
+    OrderCreate:
+      example:
+        quantity: 1
+        merch_id: merch_id
+      properties:
+        merch_id:
+          description: Identificador del producto. Pertenece a C6 (Merchandising)
+            y aquí se usa solo como referencia.
+          title: merch_id
+          type: string
+        quantity:
+          description: "Número de unidades (mínimo 1, RN-C6-01)."
+          example: 1
+          format: int32
+          maximum: 20
+          minimum: 1
+          title: quantity
+          type: integer
+      required:
+      - merch_id
+      - quantity
+      title: OrderCreate
+      type: object
+    Order:
+      example:
+        merch_name: merch_name
+        total: 0.14658129805029452
+        quantity: 1
+        user_id: user_id
+        price: 0.08008281904610115
+        merch_id: merch_id
+        purchase_date: 2000-01-23T04:56:07.000+00:00
+        order_id: order_id
+      properties:
+        order_id:
+          description: Identificador del pedido. Pertenece a C6 (Merchandising) y
+            aquí se usa solo como referencia.
+          title: order_id
+          type: string
+        user_id:
+          description: Identificador del usuario. Pertenece a C1 (Usuarios) y aquí
+            se usa solo como referencia.
+          title: user_id
+          type: string
+        merch_id:
+          description: Identificador del producto. Pertenece a C6 (Merchandising)
+            y aquí se usa solo como referencia.
+          title: merch_id
+          type: string
+        merch_name:
+          description: "Nombre del producto, copiado en el momento del pedido."
+          title: merch_name
+          type: string
+        price:
+          description: "Precio unitario pagado en euros, copiado del producto."
+          format: double
+          minimum: 0
+          title: price
+          type: number
+        quantity:
+          description: "Número de unidades (mínimo 1, RN-C6-01)."
+          format: int32
+          minimum: 1
+          title: quantity
+          type: integer
+        total:
+          description: Importe total del pedido en euros (precio × cantidad).
+          format: double
+          minimum: 0
+          title: total
+          type: number
+        purchase_date:
+          description: Fecha y hora de la compra.
+          format: date-time
+          title: purchase_date
+          type: string
+      required:
+      - merch_id
+      - order_id
+      - price
+      - purchase_date
+      - quantity
+      - total
+      - user_id
+      title: Order
+      type: object
+    User:
+      example:
+        recommendations_opt_in: false
+        service_type: service_type
+        service_description: service_description
+        address: address
+        role: client
+        user_id: user_id
+        name: name
+        created_at: 2000-01-23T04:56:07.000+00:00
+        photo_url: photo_url
+        email: email
+      properties:
+        user_id:
+          description: Identificador del usuario. Pertenece a C1 (Usuarios) y aquí
+            se usa solo como referencia.
+          title: user_id
+          type: string
+        email:
+          description: "Correo electrónico del usuario, el mismo con el que inicia\
+            \ sesión en Firebase Authentication."
+          nullable: true
+          title: email
+          type: string
+        name:
+          description: Nombre visible del usuario.
+          nullable: true
+          title: name
+          type: string
+        address:
+          description: Dirección postal del usuario.
+          nullable: true
+          title: address
+          type: string
+        role:
+          $ref: '#/components/schemas/Role'
+        photo_url:
+          description: URL pública de la foto de perfil.
+          nullable: true
+          title: photo_url
+          type: string
+        service_type:
+          description: Tipo de servicio que ofrece el proveedor (solo proveedores).
+          nullable: true
+          title: service_type
+          type: string
+        service_description:
+          description: Descripción del servicio que ofrece el proveedor (solo proveedores).
+          nullable: true
+          title: service_description
+          type: string
+        recommendations_opt_in:
+          description: Consentimiento para recibir recomendaciones personalizadas
+            de C7 (RN-C7-05). Por defecto false.
+          example: false
+          title: recommendations_opt_in
+          type: boolean
+        created_at:
+          description: Fecha y hora de alta del registro.
+          format: date-time
+          title: created_at
+          type: string
+      required:
+      - role
+      - user_id
+      title: User
+      type: object
+    UserUpdate:
+      description: "Campos modificables; todos opcionales, al menos uno."
+      example:
+        recommendations_opt_in: true
+        service_type: service_type
+        service_description: service_description
+        address: address
+        name: name
+        email: email
+      properties:
+        name:
+          description: Nombre visible del usuario.
+          maxLength: 80
+          minLength: 1
+          title: name
+          type: string
+        email:
+          description: "Correo electrónico del usuario, el mismo con el que inicia\
+            \ sesión en Firebase Authentication."
+          format: email
+          title: email
+          type: string
+        address:
+          description: Dirección postal del usuario.
+          maxLength: 200
+          title: address
+          type: string
+        service_type:
+          description: Tipo de servicio que ofrece el proveedor (solo proveedores).
+          title: service_type
+          type: string
+        service_description:
+          description: Descripción del servicio que ofrece el proveedor (solo proveedores).
+          maxLength: 500
+          title: service_description
+          type: string
+        recommendations_opt_in:
+          description: Consentimiento para recibir recomendaciones personalizadas.
+            Cada cambio publica EV-16 (RN-C1-06).
+          title: recommendations_opt_in
+          type: boolean
+      title: UserUpdate
+      type: object
+    UserSummary:
+      example:
+        service_type: service_type
+        role: client
+        user_id: user_id
+        name: name
+        email: email
+      properties:
+        user_id:
+          description: Identificador del usuario. Pertenece a C1 (Usuarios) y aquí
+            se usa solo como referencia.
+          title: user_id
+          type: string
+        name:
+          description: Nombre visible del usuario.
+          nullable: true
+          title: name
+          type: string
+        email:
+          description: "Correo electrónico del usuario, el mismo con el que inicia\
+            \ sesión en Firebase Authentication."
+          nullable: true
+          title: email
+          type: string
+        role:
+          $ref: '#/components/schemas/Role'
+        service_type:
+          description: Tipo de servicio que ofrece el proveedor (solo proveedores).
+          nullable: true
+          title: service_type
+          type: string
+      required:
+      - role
+      - user_id
+      title: UserSummary
+      type: object
+    ProviderPublic:
+      example:
+        service_type: service_type
+        service_description: service_description
+        name: name
+      properties:
+        name:
+          description: Nombre comercial del proveedor.
+          title: name
+          type: string
+        service_type:
+          description: Tipo de servicio que ofrece el proveedor (solo proveedores).
+          nullable: true
+          title: service_type
+          type: string
+        service_description:
+          description: Descripción del servicio que ofrece el proveedor (solo proveedores).
+          nullable: true
+          title: service_description
+          type: string
+      required:
+      - name
+      title: ProviderPublic
+      type: object
+    Resolution:
+      example:
+        approve: true
+        comment: comment
+      properties:
+        approve:
+          description: "true aprueba, false rechaza."
+          example: true
+          title: approve
+          type: boolean
+        comment:
+          description: Comentario opcional del administrador al resolver (como máximo
+            500 caracteres).
+          maxLength: 500
+          nullable: true
+          title: comment
+          type: string
+      required:
+      - approve
+      title: Resolution
+      type: object
+    StatsSummary:
+      example:
+        merch:
+          revenue: 0.10246457001441578
+          top_products:
+          - name: name
+            units: 0
+          - name: name
+            units: 0
+          orders: 0
+          units: 0
+        tickets:
+          sold: 0
+          revenue: 0.14658129805029452
+          by_status:
+            key: 0
+          by_event:
+          - revenue: 0.23021358869347652
+            count: 0
+            event: event
+          - revenue: 0.23021358869347652
+            count: 0
+            event: event
+          top_passes:
+          - pass: pass
+            count: 0
+          - pass: pass
+            count: 0
+        total_revenue: 0.08008281904610115
+        spaces:
+          total: 0
+          by_status:
+            key: 0
+          occupancy: 0.20271230230023218
+          rental_revenue: 0.4145608029883936
+        users:
+          total: 0
+          by_role:
+            key: 0
+      properties:
+        total_revenue:
+          description: "Ingresos totales en euros (entradas, alquileres y merchandising)."
+          format: double
+          minimum: 0
+          title: total_revenue
+          type: number
+        tickets:
+          $ref: '#/components/schemas/StatsSummary_tickets'
+        spaces:
+          $ref: '#/components/schemas/StatsSummary_spaces'
+        merch:
+          $ref: '#/components/schemas/StatsSummary_merch'
+        users:
+          $ref: '#/components/schemas/StatsSummary_users'
+      required:
+      - merch
+      - spaces
+      - tickets
+      - total_revenue
+      - users
+      title: StatsSummary
+      type: object
+    RentalStatus:
+      description: Estado de la solicitud.
+      enum:
+      - pending
+      - approved
+      - rejected
+      example: pending
+      title: RentalStatus
+      type: string
+    Rental:
+      example:
+        provider_comment: provider_comment
+        resolved_by: resolved_by
+        resolved_at: 2000-01-23T04:56:07.000+00:00
+        provider_id: provider_id
+        comment: comment
+        space_id: space_id
+        rental_id: rental_0001
+        status: pending
+        requested_at: 2000-01-23T04:56:07.000+00:00
+      properties:
+        rental_id:
+          description: "Identificador único de la solicitud de alquiler, asignado\
+            \ por C4 (Espacios)."
+          example: rental_0001
+          title: rental_id
+          type: string
+        space_id:
+          description: "Identificador único del espacio, asignado por C4 (Espacios)."
+          title: space_id
+          type: string
+        provider_id:
+          description: user_id del proveedor.
+          title: provider_id
+          type: string
+        status:
+          $ref: '#/components/schemas/RentalStatus'
+        requested_at:
+          description: Fecha y hora en que el proveedor hizo la solicitud.
+          format: date-time
+          title: requested_at
+          type: string
+        provider_comment:
+          description: Mensaje opcional del proveedor al solicitar el alquiler (como
+            máximo 500 caracteres); nulo si no dejó ninguno.
+          maxLength: 500
+          nullable: true
+          title: provider_comment
+          type: string
+        resolved_at:
+          description: Fecha y hora en que el administrador resolvió la solicitud;
+            nulo si sigue pendiente.
+          format: date-time
+          nullable: true
+          title: resolved_at
+          type: string
+        comment:
+          description: Comentario opcional del administrador al resolver.
+          nullable: true
+          title: comment
+          type: string
+        resolved_by:
+          description: "user_id del administrador que resolvió la solicitud (C1);\
+            \ nulo si sigue pendiente. Sale del contexto de seguridad, nunca del cuerpo\
+            \ de la petición (RN-C8-02)."
+          nullable: true
+          title: resolved_by
+          type: string
+      required:
+      - provider_id
+      - rental_id
+      - requested_at
+      - space_id
+      - status
+      title: Rental
+      type: object
+    RentalDetail:
+      allOf:
+      - $ref: '#/components/schemas/Rental'
+      - properties:
+          space:
+            $ref: '#/components/schemas/Space'
+        type: object
+      description: Solicitud con los datos del espacio incluidos.
+      example:
+        provider_comment: provider_comment
+        resolved_by: resolved_by
+        resolved_at: 2000-01-23T04:56:07.000+00:00
+        provider_id: provider_id
+        comment: comment
+        space_id: space_id
+        space:
+          included_services:
+          - included_services
+          - included_services
+          event_id: event_id
+          rented_by: rented_by
+          size: 0.08008281904610115
+          price: 0.14658129805029452
+          space_type: food truck
+          event_name: event_name
+          location: location
+          space_id: space1
+          dimensions: dimensions
+          capacity: 0
+          status: free
+        rental_id: rental_0001
+        status: pending
+        requested_at: 2000-01-23T04:56:07.000+00:00
+      title: RentalDetail
+    DomainEventEnvelope:
+      description: "Sobre común de todos los eventos de dominio (memoria, sección\
+        \ 6.4). El campo `type` determina qué esquema tiene `data`. El productor lo\
+        \ escribe en su outbox en la misma transacción que el cambio (ADR-13) y el\
+        \ publicador lo entrega al menos una vez (6.5). C8 aplica una revocación solo\
+        \ si `aggregate_version` es mayor que la versión del usuario guardada en `role_revocations`\
+        \ (ADR-17)."
+      properties:
+        event_uuid:
+          description: "Identificador único del evento, para la idempotencia."
+          format: uuid
+          title: event_uuid
+          type: string
+        type:
+          description: "Tipo de evento (catálogo EV-01..EV-19 de la memoria, 6.4)."
+          title: type
+          type: string
+        version:
+          description: Versión del contrato del evento (no confundir con `aggregate_version`).
+          example: 1
+          format: int32
+          minimum: 1
+          title: version
+          type: integer
+        occurred_at:
+          description: "Instante en que ocurrió el hecho (UTC). Es solo informativo:\
+            \ no se usa para ordenar los cambios (ADR-17)."
+          format: date-time
+          title: occurred_at
+          type: string
+        source:
+          description: Componente productor.
+          enum:
+          - C1
+          - C2
+          - C3
+          - C4
+          - C5
+          - C6
+          title: source
+          type: string
+        aggregate_id:
+          description: "Documento que cambió (p. ej. `event_belgium`, `slot_0001`,\
+            \ `tk_8f2a91`)."
+          example: event_belgium
+          title: aggregate_id
+          type: string
+        aggregate_version:
+          description: Versión del agregado tras el cambio. El productor la incrementa
+            en la misma transacción (P8); las réplicas aplican el cambio solo si es
+            mayor que la versión guardada (ADR-17).
+          example: 1
+          format: int32
+          minimum: 1
+          title: aggregate_version
+          type: integer
+        data:
+          description: Contenido específico del tipo de evento.
+          title: data
+          type: object
+      required:
+      - aggregate_id
+      - aggregate_version
+      - data
+      - event_uuid
+      - occurred_at
+      - source
+      - type
+      - version
+      title: DomainEventEnvelope
+      type: object
+    RolCambiadoData:
+      description: Contenido de EV-02 RolCambiado.
+      example:
+        new_role: client
+        user_id: user_id
+        old_role: client
+      properties:
+        user_id:
+          description: Identificador del usuario. Pertenece a C1 (Usuarios) y aquí
+            se usa solo como referencia.
+          title: user_id
+          type: string
+        old_role:
+          description: Rol anterior.
+          enum:
+          - client
+          - provider
+          - admin
+          title: old_role
+          type: string
+        new_role:
+          description: Rol nuevo.
+          enum:
+          - client
+          - provider
+          - admin
+          title: new_role
+          type: string
+      required:
+      - new_role
+      - old_role
+      - user_id
+      title: RolCambiadoData
+      type: object
+    RolCambiadoEvent:
+      allOf:
+      - $ref: '#/components/schemas/DomainEventEnvelope'
+      - properties:
+          type:
+            enum:
+            - RolCambiado
+            type: string
+          source:
+            enum:
+            - C1
+            type: string
+          data:
+            $ref: '#/components/schemas/RolCambiadoData'
+        type: object
+      description: "EV-02 RolCambiado, publicado por C1."
+      example:
+        occurred_at: 2000-01-23T04:56:07.000+00:00
+        aggregate_id: event_belgium
+        data:
+          new_role: client
+          user_id: user_id
+          old_role: client
+        source: C1
+        event_uuid: 046b6c7f-0b8a-43b9-b35d-6489e6daee91
+        type: RolCambiado
+        version: 1
+        aggregate_version: 1
+      title: RolCambiadoEvent
+    DomainEvent:
+      description: Evento de dominio recibido. Se elige el esquema según el valor
+        de `type`.
+      discriminator:
+        mapping:
+          RolCambiado: '#/components/schemas/RolCambiadoEvent'
+        propertyName: type
+      oneOf:
+      - $ref: '#/components/schemas/RolCambiadoEvent'
+      title: DomainEvent
+    requestRental_request:
+      properties:
+        comment:
+          description: Mensaje opcional para el administrador (como máximo 500 caracteres).
+          example: "Food truck de hamburguesas, 2 personas."
+          maxLength: 500
+          title: comment
+          type: string
+      title: requestRental_request
+      type: object
+    Status_services:
+      description: "Si responde cada microservicio (true) o no (false), de c1 a c7.\
+        \ C8 se lo pregunta a cada uno al atender la petición."
+      example:
+        c3: true
+        c4: true
+        c5: true
+        c6: true
+        c7: true
+        c1: true
+        c2: true
+      properties:
+        c1:
+          description: true si C1 Usuarios responde.
+          title: c1
+          type: boolean
+        c2:
+          description: true si C2 Escaleta responde.
+          title: c2
+          type: boolean
+        c3:
+          description: true si C3 Catálogo responde.
+          title: c3
+          type: boolean
+        c4:
+          description: true si C4 Espacios responde.
+          title: c4
+          type: boolean
+        c5:
+          description: true si C5 Entradas responde.
+          title: c5
+          type: boolean
+        c6:
+          description: true si C6 Merchandising responde.
+          title: c6
+          type: boolean
+        c7:
+          description: true si C7 Analítica responde.
+          title: c7
+          type: boolean
+      title: Status_services
+      type: object
+    StatsSummary_tickets_by_event_inner:
+      example:
+        revenue: 0.23021358869347652
+        count: 0
+        event: event
+      properties:
+        event:
+          title: event
+          type: string
+        count:
+          format: int32
+          minimum: 0
+          title: count
+          type: integer
+        revenue:
+          format: double
+          minimum: 0
+          title: revenue
+          type: number
+      title: StatsSummary_tickets_by_event_inner
+      type: object
+    StatsSummary_tickets_top_passes_inner:
+      example:
+        pass: pass
+        count: 0
+      properties:
+        pass:
+          title: pass
+          type: string
+        count:
+          format: int32
+          minimum: 0
+          title: count
+          type: integer
+      title: StatsSummary_tickets_top_passes_inner
+      type: object
+    StatsSummary_tickets:
+      description: "Métricas de entradas (vendidas, canceladas, ingresos)."
+      example:
+        sold: 0
+        revenue: 0.14658129805029452
+        by_status:
+          key: 0
+        by_event:
+        - revenue: 0.23021358869347652
+          count: 0
+          event: event
+        - revenue: 0.23021358869347652
+          count: 0
+          event: event
+        top_passes:
+        - pass: pass
+          count: 0
+        - pass: pass
+          count: 0
+      properties:
+        sold:
+          format: int32
+          minimum: 0
+          title: sold
+          type: integer
+        revenue:
+          format: double
+          minimum: 0
+          title: revenue
+          type: number
+        by_status:
+          additionalProperties:
+            minimum: 0
+            type: integer
+          title: by_status
+          type: object
+        by_event:
+          items:
+            $ref: '#/components/schemas/StatsSummary_tickets_by_event_inner'
+          title: by_event
+          type: array
+        top_passes:
+          items:
+            $ref: '#/components/schemas/StatsSummary_tickets_top_passes_inner'
+          title: top_passes
+          type: array
+      required:
+      - revenue
+      - sold
+      title: StatsSummary_tickets
+      type: object
+    StatsSummary_spaces:
+      description: "Métricas de espacios (libres, solicitados, alquilados, ingresos)."
+      example:
+        total: 0
+        by_status:
+          key: 0
+        occupancy: 0.20271230230023218
+        rental_revenue: 0.4145608029883936
+      properties:
+        total:
+          format: int32
+          minimum: 0
+          title: total
+          type: integer
+        by_status:
+          additionalProperties:
+            minimum: 0
+            type: integer
+          title: by_status
+          type: object
+        occupancy:
+          format: double
+          minimum: 0
+          title: occupancy
+          type: number
+        rental_revenue:
+          format: double
+          minimum: 0
+          title: rental_revenue
+          type: number
+      required:
+      - occupancy
+      - total
+      title: StatsSummary_spaces
+      type: object
+    StatsSummary_merch_top_products_inner:
+      example:
+        name: name
+        units: 0
+      properties:
+        name:
+          title: name
+          type: string
+        units:
+          format: int32
+          minimum: 0
+          title: units
+          type: integer
+      title: StatsSummary_merch_top_products_inner
+      type: object
+    StatsSummary_merch:
+      description: "Métricas de merchandising (unidades vendidas, ingresos)."
+      example:
+        revenue: 0.10246457001441578
+        top_products:
+        - name: name
+          units: 0
+        - name: name
+          units: 0
+        orders: 0
+        units: 0
+      properties:
+        orders:
+          format: int32
+          minimum: 0
+          title: orders
+          type: integer
+        units:
+          format: int32
+          minimum: 0
+          title: units
+          type: integer
+        revenue:
+          format: double
+          minimum: 0
+          title: revenue
+          type: number
+        top_products:
+          items:
+            $ref: '#/components/schemas/StatsSummary_merch_top_products_inner'
+          title: top_products
+          type: array
+      required:
+      - orders
+      - revenue
+      title: StatsSummary_merch
+      type: object
+    StatsSummary_users:
+      description: Número de usuarios por rol.
+      example:
+        total: 0
+        by_role:
+          key: 0
+      properties:
+        total:
+          format: int32
+          minimum: 0
+          title: total
+          type: integer
+        by_role:
+          additionalProperties:
+            minimum: 0
+            type: integer
+          title: by_role
+          type: object
+      required:
+      - total
+      title: StatsSummary_users
+      type: object
+  securitySchemes:
+    cookieAuth:
+      description: "Cookie de sesión `session_id` (HttpOnly, SameSite=Lax, 1 hora)\
+        \ creada por `POST /auth/session`. Solo contiene un token aleatorio de 256\
+        \ bits, ningún dato del usuario (RN-C8-03)."
+      in: cookie
+      name: session_id
+      type: apiKey
+    bearerAuth:
+      bearerFormat: JWT
+      description: "ID token de Firebase enviado en `Authorization: Bearer <token>`\
+        \ por la app móvil u otros clientes de la API (ADR-08). C8 lo verifica **localmente**,\
+        \ sin llamar a C1 ni crear sesión: comprueba la firma con las claves públicas\
+        \ de Google (cacheadas), toma el rol del claim `role` y responde 401 si el\
+        \ `iat` del token es anterior a la última revocación del usuario registrada\
+        \ al recibir EV-02 (RN-C8-05, ADR-15). Solo si el token no trae el claim (usuario\
+        \ recién registrado) llama una vez a C1 (`POST /auth/verify`) para darlo de\
+        \ alta."
+      scheme: bearer
+      type: http
+    brokerAuth:
+      description: Credencial interna del publicador de eventos o del broker. `POST
+        /domain-events` solo es accesible desde la red interna y solo acepta mensajes
+        de ellos (memoria 7.2).
+      scheme: bearer
+      type: http

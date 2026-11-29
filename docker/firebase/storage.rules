@@ -1,0 +1,9 @@
+rules_version = '2';
+// Solo para el emulador local. Los microservicios usan el Admin SDK, que no pasa por estas reglas.
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /{allPaths=**} {
+      allow read, write: if true;
+    }
+  }
+}

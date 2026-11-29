@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui %}
+{% block title %}Espacios — Subsonic{% endblock %}
+{% block content %}
+<section class="hero"><div class="eyebrow">Alquiler para proveedores</div><h1>Espacios disponibles</h1>
+<p>Alquila tu espacio en el festival: food trucks, merchandising, entretenimiento y más.</p></section>
+
+{% set hay_filtros = data.filters and (data.filters.space_type or data.filters.max_size is not none or data.filters.location or data.filters.max_price is not none) %}
+<button class="btn btn-ghost w-100 mb-3 d-md-none" type="button" data-bs-toggle="collapse" data-bs-target="#filtros"
+        aria-expanded="{{ 'true' if hay_filtros else 'false' }}" aria-controls="filtros">Filtros{% if hay_filtros %} (activos){% endif %}</button>
+<div class="panel mb-4 collapse d-md-block{% if hay_filtros %} show{% endif %}" id="filtros">
+    <form class="row g-2 align-items-end" method="get" action="/spaces">
+        <div class="col-md-3">
+            <label class="form-label text-muted-2">Tipo</label>
+            <select name="space_type" class="form-select">
+                {% set ft = data.filters.space_type if data.filters else '' %}
+                <option value="">Todos</option>
+                <option value="food truck" {{ 'selected' if ft=='food truck' }}>Food truck</option>
+                <option value="merchandising" {{ 'selected' if ft=='merchandising' }}>Merchandising</option>
+                <option value="bebida" {{ 'selected' if ft=='bebida' }}>Bebida</option>
+                <option value="entretenimiento" {{ 'selected' if ft=='entretenimiento' }}>Entretenimiento</option>
+                <option value="escenario" {{ 'selected' if ft=='escenario' }}>Escenario</option>
+            </select>
+        </div>
+        <div class="col-md-3">
+            <label class="form-label text-muted-2">Tamaño máx. (m²)</label>
+            <input type="number" name="max_size" class="form-control"
+                   value="{{ data.filters.max_size if data.filters and data.filters.max_size is not none else '' }}">
+        </div>
+        <div class="col-md-3">
+            <label class="form-label text-muted-2">Ubicación</label>
+            <input type="text" name="location" class="form-control"
+                   value="{{ data.filters.location if data.filters and data.filters.location else '' }}">
+        </div>
+        <div class="col-md-2">
+            <label class="form-label text-muted-2">Precio máx.</label>
+            <input type="number" name="max_price" class="form-control"
+                   value="{{ data.filters.max_price if data.filters and data.filters.max_price is not none else '' }}">
+        </div>
+        <div class="col-md-1 d-grid">
+            <button class="btn btn-neon">Filtrar</button>
+        </div>
+    </form>
+</div>
+
+<div class="row g-4">
+    {% for s in data.spaces %}
+    <div class="col-md-6 col-lg-4">
+        <div class="card subsonic h-100">
+            <div class="card-body d-flex flex-column">
+                <div class="d-flex justify-content-between align-items-start gap-2">
+                    <span class="chip">{{ (s.space_type or '')|capitalize }}</span>
+                    {% if s.status and s.status != 'free' %}{{ ui.status(s.status) }}{% endif %}
+                </div>
+                <div class="eyebrow mt-3">{{ s.event_name }}</div>
+                <h5 class="card-title mt-1">{{ ui.icon('pin') }} {{ s.location }}</h5>
+                <p class="meta mb-3">{% if s.size %}{{ s.size|num }} m² · {% endif %}<span class="price">{{ s.price|eur }}</span></p>
+                <a href="/spaces/{{ s.id }}" class="btn btn-ghost btn-sm w-100 mt-auto">Ver detalle</a>
+            </div>
+        </div>
+    </div>
+    {% else %}
+    <div class="col-12">{{ ui.empty('store', 'No hay espacios que coincidan con los filtros.', '/spaces', 'Quitar filtros') }}</div>
+    {% endfor %}
+</div>
+{% endblock %}

@@ -1,0 +1,1014 @@
+# Subsonic · C1 Usuarios e identidad
+# Especificación OpenAPI 3.0.3 — Práctica 1.2 de ASEE (UEx 2026/27).
+# Ábrela en https://editor.swagger.io o valídala en https://online.swagger.io/validator
+
+openapi: 3.0.3
+info:
+  title: Subsonic · C1 Usuarios e identidad
+  version: 1.2.0
+  description: |-
+    Gestiona la identidad de las personas que usan Subsonic Festival: alta automática a partir de
+    Firebase Authentication, perfiles, foto de perfil, métodos de pago tokenizados y roles
+    (`client`, `provider`, `admin`), además del consentimiento para recibir recomendaciones. Los métodos de pago se guardan para la futura integración con una pasarela de pago, que queda fuera del alcance de esta versión (memoria, sección 1.3): todavía no los usa ninguna compra de C5 ni de C6. Es la
+    autoridad sobre **quién es** cada usuario y **qué rol** tiene. El resto de componentes no le consultan
+    el rol: lo reciben en el contexto de seguridad que construye C8 (ADR-11, la interacción I-08 se retiró
+    en la versión 1.1 de la memoria).
+
+    **Componente:** C1 de la arquitectura de Subsonic Festival (ver memoria de la Práctica 1, sección 4.1).
+
+    **Rol como custom claim (ADR-15):** C1 replica el rol de cada usuario como claim `role` de Firebase Authentication, de modo que viaja firmado en el ID token y C8 puede autenticar las peticiones Bearer sin llamar a C1 (RN-C8-05). La única dependencia de C1 es ese servicio externo (I-16: fijar el claim y revocar tokens de refresco).
+
+    **Eventos de dominio que publica:** EV-01 UsuarioRegistrado, EV-02 RolCambiado, EV-16 PreferenciasPrivacidadCambiadas. Cada cambio incrementa `version` del usuario y escribe el evento en `outbox_c1` en la misma transacción (ADR-13, ADR-17).
+
+    **Convenciones:** JSON en UTF-8; fechas `YYYY-MM-DD` y fecha-hora ISO 8601; importes en euros; errores con el esquema `Error`. Las operaciones sin candado son públicas; `x-roles` indica los roles permitidos.
+  contact:
+    name: Grupo Subsonic — ASEE 2026/27 (UEx)
+  license:
+    name: Uso académico
+  x-component: C1
+  x-domain-events-published:
+  - EV-01 UsuarioRegistrado
+  - EV-02 RolCambiado
+  - EV-16 PreferenciasPrivacidadCambiadas
+servers:
+- url: http://localhost:8001/api/v1
+  description: Microservicio en desarrollo local
+- url: http://localhost:8000/api/v1/c1
+  description: A través del API Gateway (C8) en un despliegue de microservicios
+tags:
+- name: Autenticación
+  description: Verificación de tokens de Firebase y alta de usuarios.
+- name: Perfil
+  description: Perfil del usuario autenticado, foto y métodos de pago.
+- name: Proveedores
+  description: Información pública de los proveedores de servicios.
+- name: Administración
+  description: Gestión de usuarios y roles por el administrador.
+- name: Interno
+  description: Operaciones para otros componentes.
+security:
+- bearerAuth: []
+paths:
+  /auth/session:
+    post:
+      tags:
+      - Autenticación
+      summary: Verificar un ID token y abrir sesión
+      operationId: verifyToken
+      description: |-
+        Interacción I-01 (C8 → C1) en el inicio de sesión web. Verifica con el Admin SDK el ID token emitido por Firebase Authentication. Si el usuario no existe se da de alta con rol `client` y `version: 1`, se escribe EV-01 en el outbox y se fija el claim `role = client` en Firebase Authentication (RN-C1-01, I-16). No llama a otros componentes del sistema, solo al servicio externo Firebase Authentication.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TokenVerification'
+            example:
+              id_token: eyJhbGciOiJSUzI1NiIs...
+      responses:
+        '200':
+          description: Token válido. Devuelve la identidad y el rol.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionInfo'
+              example:
+                user_id: u_7Hq2LmX9
+                email: ana@correo.es
+                name: Ana López
+                role: client
+                expires_at: '2026-09-28T19:30:00Z'
+                new_user: false
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          description: El ID token no es válido o ha caducado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                success: false
+                code: UNAUTHENTICATED
+                error: El ID token no es válido o ha caducado.
+      security: []
+  /auth/verify:
+    post:
+      tags:
+      - Interno
+      summary: Verificar un ID token recibido como Bearer
+      operationId: verifyBearerToken
+      description: |-
+        Variante de I-01 (C8 → C1) para la API JSON con `Authorization: Bearer <ID token>`. **No se invoca en cada petición:** C8 verifica el token localmente con las claves públicas de Google y toma el rol del claim `role` (RN-C8-05, ADR-15). Solo lo llama una vez, cuando el token **no trae el claim** porque el usuario se acaba de registrar desde la app: C1 verifica el token, lo da de alta con rol `client` si no existe, fija el claim (I-16) y escribe EV-01 en el outbox, igual que `POST /auth/session`, pero sin que C8 cree sesión. La app debe refrescar después su ID token para recibir el claim. No llama a otros componentes del sistema, solo al servicio externo Firebase Authentication.
+
+        **Uso interno:** llamada entre componentes, no expuesta al cliente final a través del gateway.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TokenVerification'
+            example:
+              id_token: eyJhbGciOiJSUzI1NiIs...
+      responses:
+        '200':
+          description: Token válido. Devuelve la identidad del usuario (dado de alta si no existía).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VerifiedIdentity'
+              example:
+                user_id: u_7Hq2LmX9
+                role: client
+                name: Ana López
+                email: ana@correo.es
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          description: El ID token no es válido o ha caducado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                success: false
+                code: UNAUTHENTICATED
+                error: El ID token no es válido o ha caducado.
+      security: []
+      x-internal: true
+  /users/me:
+    get:
+      tags:
+      - Perfil
+      summary: Obtener mi perfil
+      operationId: getMyProfile
+      description: |-
+        Interacción I-02 (C8 → C1). Devuelve el perfil del usuario autenticado, identificado por el contexto de seguridad. No requiere comunicación con otros componentes.
+
+        **Roles permitidos:** client, provider, admin.
+      responses:
+        '200':
+          description: Perfil del usuario autenticado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+              example:
+                user_id: u_7Hq2LmX9
+                email: ana@correo.es
+                name: Ana López
+                address: C/ Mayor 12, Cáceres
+                role: client
+                photo_url: null
+                service_type: null
+                service_description: null
+                recommendations_opt_in: false
+                created_at: '2026-09-01T10:15:00Z'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+      x-roles:
+      - client
+      - provider
+      - admin
+    patch:
+      tags:
+      - Perfil
+      summary: Actualizar mi perfil
+      operationId: updateMyProfile
+      description: |-
+        Interacción I-02 (C8 → C1). Solo se pueden modificar los campos de `UserUpdate` (RN-C1-03). Los campos de servicio solo se admiten si el rol es `provider`. Si cambia `recommendations_opt_in` se escribe EV-16 en el outbox en la misma transacción (RN-C1-06); al recibirlo con `false`, C7 borra la afinidad del usuario (RN-C7-05, QAS-07). No requiere comunicación con otros componentes.
+
+        **Roles permitidos:** client, provider, admin.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserUpdate'
+            example:
+              name: Ana López García
+              address: C/ Mayor 14, Cáceres
+              recommendations_opt_in: true
+      responses:
+        '200':
+          description: Perfil actualizado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+      x-roles:
+      - client
+      - provider
+      - admin
+  /users/me/photo:
+    put:
+      tags:
+      - Perfil
+      summary: Subir o cambiar mi foto de perfil
+      operationId: uploadMyPhoto
+      description: |-
+        Imagen JPEG, PNG o WebP de como máximo 2 MB. Se almacena en Firebase Storage y se guarda su URL en `photo_url`. No requiere comunicación con otros componentes.
+
+        **Roles permitidos:** client, provider, admin.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required:
+              - file
+              properties:
+                file:
+                  type: string
+                  format: binary
+                  description: Fichero de imagen.
+      responses:
+        '200':
+          description: Foto actualizada.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '400':
+          description: Formato no admitido o tamaño superior a 2 MB.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                success: false
+                code: VALIDATION_ERROR
+                error: Formato no admitido o tamaño superior a 2 MB.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+      x-roles:
+      - client
+      - provider
+      - admin
+    delete:
+      tags:
+      - Perfil
+      summary: Eliminar mi foto de perfil
+      operationId: deleteMyPhoto
+      description: |-
+        Elimina la foto de perfil del usuario autenticado; a partir de ese momento `photo_url` vale null. No requiere comunicación con otros componentes.
+
+        **Roles permitidos:** client, provider, admin.
+      responses:
+        '204':
+          description: Foto eliminada.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+      x-roles:
+      - client
+      - provider
+      - admin
+  /users/me/payment-methods:
+    get:
+      tags:
+      - Perfil
+      summary: Listar mis métodos de pago
+      operationId: listMyPaymentMethods
+      description: |-
+        Nunca se devuelven números completos de tarjeta: solo datos tokenizados. No requiere comunicación con otros componentes. Los métodos de pago se guardan para la futura integración con una pasarela de pago, que queda fuera del alcance de esta versión (memoria, sección 1.3): todavía no los usa ninguna compra de C5 ni de C6.
+
+        **Roles permitidos:** client.
+      responses:
+        '200':
+          description: Métodos de pago guardados.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PaymentMethod'
+              example:
+              - payment_method_id: pm_01
+                type: card
+                brand: visa
+                last4: '4242'
+                exp_month: 11
+                exp_year: 2028
+                holder: ANA LOPEZ
+                is_default: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+      x-roles:
+      - client
+    post:
+      tags:
+      - Perfil
+      summary: Añadir un método de pago
+      operationId: addMyPaymentMethod
+      description: |-
+        Recibe el token generado por la pasarela de pago en el navegador; el número de tarjeta nunca llega a Subsonic. No requiere comunicación con otros componentes. Los métodos de pago se guardan para la futura integración con una pasarela de pago, que queda fuera del alcance de esta versión (memoria, sección 1.3): todavía no los usa ninguna compra de C5 ni de C6.
+
+        **Roles permitidos:** client.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PaymentMethodCreate'
+            example:
+              type: card
+              provider_token: tok_visa_123
+              set_default: true
+      responses:
+        '201':
+          description: Método de pago creado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentMethod'
+              example:
+                payment_method_id: pm_01
+                type: card
+                brand: visa
+                last4: '4242'
+                exp_month: 11
+                exp_year: 2028
+                holder: ANA LOPEZ
+                is_default: true
+        '400':
+          description: Datos no válidos o token rechazado por la pasarela de pago.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                datosNoValidos:
+                  summary: Falta un campo obligatorio
+                  value:
+                    success: false
+                    code: VALIDATION_ERROR
+                    error: Falta el campo provider_token.
+                tokenRechazado:
+                  summary: Token rechazado por la pasarela
+                  value:
+                    success: false
+                    code: VALIDATION_ERROR
+                    error: La pasarela de pago ha rechazado el token.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+      x-roles:
+      - client
+  /users/me/payment-methods/{payment_method_id}:
+    parameters:
+    - name: payment_method_id
+      in: path
+      required: true
+      description: Identificador del método de pago.
+      schema:
+        type: string
+      example: pm_01
+    delete:
+      tags:
+      - Perfil
+      summary: Eliminar un método de pago
+      operationId: deleteMyPaymentMethod
+      description: |-
+        Elimina un método de pago del usuario autenticado. Si era el predeterminado, ninguno queda marcado como tal. No requiere comunicación con otros componentes.
+
+        **Roles permitidos:** client.
+      responses:
+        '204':
+          description: Eliminado.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+      x-roles:
+      - client
+    patch:
+      tags:
+      - Perfil
+      summary: Marcar un método de pago como predeterminado
+      operationId: setDefaultPaymentMethod
+      description: |-
+        Marca el método de pago indicado como predeterminado y desmarca el anterior. No requiere comunicación con otros componentes.
+
+        **Roles permitidos:** client.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - is_default
+              properties:
+                is_default:
+                  type: boolean
+                  example: true
+            example:
+              is_default: true
+      responses:
+        '200':
+          description: Actualizado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentMethod'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+      x-roles:
+      - client
+  /providers:
+    get:
+      tags:
+      - Proveedores
+      summary: Listar proveedores (datos públicos)
+      operationId: listProviders
+      description: |-
+        Solo expone nombre, tipo y descripción del servicio (RN-C1-04). No requiere comunicación con otros componentes.
+      parameters:
+      - name: service_type
+        in: query
+        required: false
+        description: Filtra por tipo de servicio.
+        schema:
+          $ref: '#/components/schemas/ServiceType'
+      - name: limit
+        in: query
+        required: false
+        description: Número máximo de resultados.
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 50
+      - name: offset
+        in: query
+        required: false
+        description: Número de resultados a saltar (paginación).
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+      responses:
+        '200':
+          description: Proveedores.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ProviderPublic'
+              example:
+              - user_id: prov_burger
+                name: Burger Sónica
+                service_type: comida
+                service_description: Hamburguesas gourmet y opciones veganas.
+                photo_url: null
+        '400':
+          $ref: '#/components/responses/BadRequest'
+      security: []
+  /users:
+    get:
+      tags:
+      - Administración
+      summary: Listar usuarios
+      operationId: listUsers
+      description: |-
+        Devuelve todos los usuarios registrados, con la opción de filtrar por rol. No requiere comunicación con otros componentes.
+
+        **Roles permitidos:** admin.
+      parameters:
+      - name: role
+        in: query
+        required: false
+        description: Filtra por rol.
+        schema:
+          $ref: '#/components/schemas/Role'
+      - name: q
+        in: query
+        required: false
+        description: Busca por nombre o email.
+        schema:
+          type: string
+      - name: limit
+        in: query
+        required: false
+        description: Número máximo de resultados.
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 50
+      - name: offset
+        in: query
+        required: false
+        description: Número de resultados a saltar (paginación).
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+      responses:
+        '200':
+          description: Usuarios.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/UserSummary'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+      x-roles:
+      - admin
+  /users/{user_id}:
+    parameters:
+    - name: user_id
+      in: path
+      required: true
+      description: UID de Firebase del usuario.
+      schema:
+        type: string
+      example: u_7Hq2LmX9
+    get:
+      tags:
+      - Administración
+      summary: Obtener un usuario
+      operationId: getUser
+      description: |-
+        Devuelve los datos de un usuario a partir de su identificador. Además del administrador (a través de `GET /admin/users` del gateway), la usa C8 internamente para componer respuestas que necesitan datos de un usuario (memoria, ficha de C1: operación interna). No requiere comunicación con otros componentes.
+
+        **Roles permitidos:** admin.
+      responses:
+        '200':
+          description: Usuario.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+              example:
+                user_id: u_7Hq2LmX9
+                email: ana@correo.es
+                name: Ana López
+                address: C/ Mayor 12, Cáceres
+                role: client
+                photo_url: null
+                service_type: null
+                service_description: null
+                created_at: '2026-09-01T10:15:00Z'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+      x-roles:
+      - admin
+  /users/{user_id}/role:
+    parameters:
+    - name: user_id
+      in: path
+      required: true
+      description: UID de Firebase del usuario.
+      schema:
+        type: string
+      example: u_7Hq2LmX9
+    patch:
+      tags:
+      - Administración
+      summary: Cambiar el rol de un usuario
+      operationId: changeUserRole
+      description: |-
+        Interacción I-15 (C8 → C1). Solo el administrador (RN-C1-02). Secuencia (RN-C1-05, escenario E-05 de la memoria):
+
+        1. En una transacción guarda el rol nuevo, incrementa `version` y escribe EV-02 RolCambiado en `outbox_c1`.
+        2. Fija el claim `role` en Firebase Authentication y revoca los tokens de refresco del usuario (I-16), para que la app tenga que obtener un ID token nuevo con el rol actualizado.
+        3. Al recibir EV-02, C8 borra las sesiones del usuario y registra la revocación: rechaza durante una hora cualquier Bearer emitido antes del cambio (RN-C8-04, RN-C8-05, QAS-03).
+
+        Si Firebase Authentication no responde en el paso 2, el rol ya está guardado y EV-02 invalida igualmente las sesiones web; la actualización del claim y la revocación se reintentan hasta completarse (son idempotentes).
+
+        **Roles permitidos:** admin.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RoleChange'
+            example:
+              role: provider
+      responses:
+        '200':
+          description: Rol actualizado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Un administrador no puede quitarse su propio rol.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                success: false
+                code: CONFLICT
+                error: Un administrador no puede quitarse su propio rol.
+      x-roles:
+      - admin
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Contexto de seguridad `{user_id, role}` que construye el API Gateway (C8) tras autenticar al usuario y que viaja firmado en cada llamada (memoria, sección 7.2 y ADR-11). El componente toma user_id y rol de ese contexto y no vuelve a consultar el rol a C1.
+  responses:
+    BadRequest:
+      description: Petición mal formada o con datos no válidos.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            success: false
+            code: VALIDATION_ERROR
+            error: El campo 'quantity' debe ser un entero mayor o igual que 1.
+    Unauthorized:
+      description: Falta la autenticación o el token no es válido.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            success: false
+            code: UNAUTHENTICATED
+            error: Se requiere un token de autenticación válido.
+    Forbidden:
+      description: Autenticado, pero el rol no permite esta operación.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            success: false
+            code: FORBIDDEN
+            error: Esta operación requiere el rol 'admin'.
+    NotFound:
+      description: El recurso solicitado no existe.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            success: false
+            code: NOT_FOUND
+            error: No existe ningún recurso con ese identificador.
+  schemas:
+    Error:
+      type: object
+      description: Formato común de error de todos los componentes.
+      required:
+      - success
+      - code
+      - error
+      properties:
+        success:
+          type: boolean
+          description: Siempre false en una respuesta de error.
+          example: false
+        code:
+          type: string
+          description: Código de error estable, útil para el cliente.
+          example: NOT_FOUND
+        error:
+          type: string
+          description: Mensaje legible para una persona.
+          example: No existe el recurso.
+        details:
+          type: object
+          additionalProperties: true
+          nullable: true
+          description: Información adicional (p. ej. campos no válidos).
+    Role:
+      type: string
+      enum:
+      - client
+      - provider
+      - admin
+      description: Rol del usuario.
+      example: client
+    ServiceType:
+      type: string
+      enum:
+      - comida
+      - bebida
+      - merchandising
+      - entretenimiento
+      description: Tipo de servicio de un proveedor.
+      example: comida
+    TokenVerification:
+      type: object
+      required:
+      - id_token
+      properties:
+        id_token:
+          type: string
+          description: ID token emitido por Firebase Authentication.
+          example: eyJhbGciOiJSUzI1NiIs...
+    SessionInfo:
+      type: object
+      required:
+      - user_id
+      - role
+      - expires_at
+      properties:
+        user_id:
+          type: string
+          description: UID del usuario.
+          example: u_7Hq2LmX9
+        email:
+          description: Correo electrónico del usuario, el mismo con el que inicia sesión en Firebase Authentication.
+          type: string
+          format: email
+          example: ana@correo.es
+        name:
+          description: Nombre visible del usuario.
+          type: string
+          example: Ana López
+        role:
+          $ref: '#/components/schemas/Role'
+        expires_at:
+          type: string
+          format: date-time
+          description: Caducidad del token.
+        new_user:
+          type: boolean
+          description: true si el usuario se acaba de dar de alta.
+          example: false
+    User:
+      type: object
+      required:
+      - user_id
+      - email
+      - role
+      properties:
+        user_id:
+          type: string
+          description: UID de Firebase (clave primaria).
+          example: u_7Hq2LmX9
+        email:
+          description: Correo electrónico del usuario, el mismo con el que inicia sesión en Firebase Authentication.
+          type: string
+          format: email
+          example: ana@correo.es
+        name:
+          description: Nombre visible del usuario.
+          type: string
+          example: Ana López
+        address:
+          type: string
+          description: Dirección postal para envíos.
+          nullable: true
+        role:
+          $ref: '#/components/schemas/Role'
+        photo_url:
+          type: string
+          format: uri
+          description: URL de la foto de perfil.
+          nullable: true
+        service_type:
+          type: string
+          nullable: true
+          enum:
+          - comida
+          - bebida
+          - merchandising
+          - entretenimiento
+          - null
+          description: Solo proveedores.
+        service_description:
+          type: string
+          description: Solo proveedores.
+          nullable: true
+        recommendations_opt_in:
+          description: Consentimiento para recibir recomendaciones personalizadas de C7 (RN-C7-05). Por defecto false.
+          type: boolean
+          example: false
+        created_at:
+          description: Fecha y hora de alta del registro.
+          type: string
+          format: date-time
+        version:
+          type: integer
+          format: int32
+          minimum: 1
+          readOnly: true
+          description: Versión del agregado; viaja como `aggregate_version` en EV-01, EV-02 y EV-16 (ADR-17).
+          example: 1
+    UserUpdate:
+      type: object
+      minProperties: 1
+      description: Campos modificables del propio perfil. Todos opcionales; al menos uno.
+      properties:
+        name:
+          description: Nombre visible del usuario.
+          type: string
+          minLength: 1
+          maxLength: 80
+        email:
+          description: Correo electrónico del usuario, el mismo con el que inicia sesión en Firebase Authentication.
+          type: string
+          format: email
+        address:
+          description: Dirección postal del usuario.
+          type: string
+          maxLength: 200
+        service_type:
+          $ref: '#/components/schemas/ServiceType'
+        service_description:
+          description: Descripción del servicio que ofrece el proveedor (solo proveedores).
+          type: string
+          maxLength: 500
+        recommendations_opt_in:
+          description: Consentimiento para recibir recomendaciones personalizadas. Cada cambio publica EV-16 (RN-C1-06).
+          type: boolean
+    UserSummary:
+      type: object
+      required:
+      - user_id
+      - role
+      properties:
+        user_id:
+          description: Identificador único del usuario, asignado por este componente.
+          type: string
+          example: u_7Hq2LmX9
+        name:
+          description: Nombre visible del usuario.
+          type: string
+        email:
+          description: Correo electrónico del usuario, el mismo con el que inicia sesión en Firebase Authentication.
+          type: string
+          format: email
+        role:
+          $ref: '#/components/schemas/Role'
+        service_type:
+          type: string
+          nullable: true
+          enum:
+          - comida
+          - bebida
+          - merchandising
+          - entretenimiento
+          - null
+          description: Tipo de servicio que ofrece el proveedor (solo proveedores).
+    VerifiedIdentity:
+      type: object
+      description: Identidad verificada a partir de un ID token; C8 la usa para construir el contexto de seguridad.
+      required:
+      - user_id
+      - role
+      properties:
+        user_id:
+          description: UID de Firebase del usuario.
+          type: string
+          example: u_7Hq2LmX9
+        role:
+          $ref: '#/components/schemas/Role'
+        name:
+          description: Nombre visible del usuario.
+          type: string
+          example: Ana López
+        email:
+          description: Correo electrónico del usuario.
+          type: string
+          format: email
+          example: ana@correo.es
+    RoleChange:
+      type: object
+      required:
+      - role
+      properties:
+        role:
+          $ref: '#/components/schemas/Role'
+    ProviderPublic:
+      type: object
+      required:
+      - user_id
+      - name
+      properties:
+        user_id:
+          description: Identificador único del usuario, asignado por este componente.
+          type: string
+        name:
+          description: Nombre comercial del proveedor.
+          type: string
+          example: Burger Sónica
+        service_type:
+          $ref: '#/components/schemas/ServiceType'
+        service_description:
+          description: Descripción del servicio que ofrece el proveedor (solo proveedores).
+          type: string
+        photo_url:
+          description: URL pública de la foto de perfil.
+          type: string
+          format: uri
+          nullable: true
+    PaymentMethod:
+      type: object
+      description: Método de pago tokenizado. Nunca contiene el número completo ni el CVV.
+      required:
+      - payment_method_id
+      - type
+      - is_default
+      properties:
+        payment_method_id:
+          description: Identificador único del método de pago, asignado por este componente.
+          type: string
+          example: pm_01
+        type:
+          description: Tipo de método de pago.
+          type: string
+          enum:
+          - card
+          - paypal
+          - bizum
+          example: card
+        brand:
+          type: string
+          description: Marca de la tarjeta.
+          nullable: true
+          example: visa
+        last4:
+          type: string
+          description: Últimos 4 dígitos.
+          nullable: true
+          example: '4242'
+          pattern: ^[0-9]{4}$
+        exp_month:
+          description: Mes de caducidad (1 a 12).
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 12
+          nullable: true
+          example: 11
+        exp_year:
+          description: Año de caducidad.
+          type: integer
+          format: int32
+          minimum: 2024
+          nullable: true
+          example: 2028
+        holder:
+          description: Titular tal como aparece en la tarjeta.
+          type: string
+          nullable: true
+          example: ANA LOPEZ
+        is_default:
+          description: true si es el método de pago que se usa por defecto.
+          type: boolean
+          example: true
+    PaymentMethodCreate:
+      type: object
+      required:
+      - type
+      - provider_token
+      properties:
+        type:
+          description: Tipo de método de pago.
+          type: string
+          enum:
+          - card
+          - paypal
+          - bizum
+        provider_token:
+          type: string
+          description: Token de la pasarela de pago.
+          example: tok_visa_123
+        set_default:
+          description: Si es true, pasa a ser el método de pago por defecto.
+          type: boolean
+          example: false

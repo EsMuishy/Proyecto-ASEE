@@ -1,0 +1,55 @@
+{#
+  Piezas comunes de las plantillas. Se importan con:
+      {% import "_macros.html" as ui %}
+  y se usan como {{ ui.icon('ticket') }}, {{ ui.status(t.status) }}, {{ ui.empty('inbox', 'texto') }}...
+#}
+
+{# Iconos SVG de trazo, hechos aqui para no depender de Internet ni de otra libreria #}
+{% set _ICONOS = {
+    'ticket':   '<path d="M3 8a2 2 0 0 0 2-2h14a2 2 0 0 0 2 2v2a2 2 0 0 0 0 4v2a2 2 0 0 0-2 2H5a2 2 0 0 0-2-2v-2a2 2 0 0 0 0-4z"/><path d="M14 6v12" stroke-dasharray="2 2"/>',
+    'calendar': '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
+    'pin':      '<path d="M12 21s-7-6.2-7-12a7 7 0 0 1 14 0c0 5.8-7 12-7 12z"/><circle cx="12" cy="9" r="2.5"/>',
+    'music':    '<path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/>',
+    'bag':      '<path d="M5 8h14l-1 13H6z"/><path d="M9 8V6a3 3 0 0 1 6 0v2"/>',
+    'inbox':    '<path d="M3 13l3-8h12l3 8v6H3z"/><path d="M3 13h5l1 3h6l1-3h5"/>',
+    'check':    '<circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.5 2.5L16 9.5"/>',
+    'chart':    '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
+    'users':    '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14a6 6 0 0 1 3.5 6"/>',
+    'euro':     '<path d="M18 6.5A7 7 0 1 0 18 17.5"/><path d="M4 10h10M4 14h10"/>',
+    'store':    '<path d="M4 10v10h16V10"/><path d="M3 10l2-6h14l2 6z"/><path d="M10 20v-5h4v5"/>',
+    'alert':    '<path d="M12 3l10 18H2z"/><path d="M12 10v5M12 18v.5"/>',
+    'clock':    '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+    'qr':       '<rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM18 18h3v3M14 21h2"/>',
+    'play':     '<circle cx="12" cy="12" r="9"/><path d="M10 8.5v7l6-3.5z"/>',
+} %}
+
+{% macro icon(nombre, clase='') -%}
+<svg class="ico {{ clase }}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{{ _ICONOS.get(nombre, '')|safe }}</svg>
+{%- endmacro %}
+
+{# Etiqueta de estado con su color (verde/cian = bien, ambar = pendiente, magenta = cancelado) #}
+{% macro status(clave) -%}
+{% set e = ESTADOS.get(clave, (clave, 'pending')) %}
+<span class="status status-{{ e[1] }}">{{ e[0] }}</span>
+{%- endmacro %}
+
+{# Estado vacio: icono, texto y (si se da) un enlace para seguir #}
+{% macro empty(nombre_icono, texto, href=None, accion=None) -%}
+<div class="empty-state">
+    {{ icon(nombre_icono, 'ico-xl') }}
+    <p class="mb-2">{{ texto }}</p>
+    {% if href %}<a href="{{ href }}" class="btn btn-ghost btn-sm">{{ accion }}</a>{% endif %}
+</div>
+{%- endmacro %}
+
+{# Bloque de fecha grande: dia arriba, mes y anio abajo #}
+{% macro date_block(valor) -%}
+{% set d = valor|partes_fecha %}
+<div class="date-block"><strong>{{ d[0] }}</strong><span>{{ d[1] }} {{ d[2] }}</span></div>
+{%- endmacro %}
+
+{# Color por genero musical (variable CSS --genre que usan las tarjetas de artista) #}
+{% set _GENEROS = {'trance': '#8b5cff', 'house': '#19e3ff', 'progressive': '#ffb020', 'techno': '#ff2e97',
+                   'ambient': '#35d39a', 'drum & bass': '#ff6b3d'} %}
+{% macro genre_color(genero) -%}{{ _GENEROS.get((genero or '')|lower, '#8b5cff') }}{%- endmacro %}

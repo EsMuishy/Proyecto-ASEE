@@ -1,0 +1,124 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui %}
+{% block title %}Panel de administración — Subsonic{% endblock %}
+
+{% block content %}
+<section class="shop-hero fade-up">
+    <div class="eyebrow">Administración</div>
+    <h1>Panel de gestión</h1>
+    <p>Resuelve solicitudes de clientes y proveedores y gestiona los usuarios.</p>
+    <a href="/admin/stats" class="btn btn-neon mt-2">Ver estadísticas</a>
+</section>
+
+{% set nombres = {} %}{% for u in data.users %}{% set _ = nombres.update({u.id: u.name}) %}{% endfor %}
+
+<!-- Cancelaciones de entradas -->
+<section class="panel mt-4 fade-up">
+    <h2 class="section-title">Cancelaciones de entradas
+        {% if data.cancellations %}<span class="count-badge" id="n-cancel">{{ data.cancellations|length }}</span>{% endif %}</h2>
+    {% if data.cancellations %}
+    <table class="table align-middle table-stack mb-0">
+        <thead><tr class="text-muted-2">
+            <th>Evento</th><th>Pase</th><th>Precio</th><th class="text-end">Acciones</th>
+        </tr></thead>
+        <tbody>
+        {% for t in data.cancellations %}
+        <tr id="cancel-{{ t.id }}">
+            <td data-label="Evento">{{ t.event_name }}</td>
+            <td data-label="Pase">{{ t.pass_name }}</td>
+            <td data-label="Precio">{{ t.price|eur }}</td>
+            <td class="text-end acciones">
+                <button class="btn btn-neon btn-sm" onclick="resolveCancel('{{ t.id }}',true)">Aprobar</button>
+                <button class="btn btn-ghost btn-sm" onclick="resolveCancel('{{ t.id }}',false)">Rechazar</button>
+            </td>
+        </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    {% endif %}
+    <div class="todo-al-dia" {% if data.cancellations %}hidden{% endif %}>{{ ui.icon('check') }} Todo al día: no hay cancelaciones pendientes.</div>
+</section>
+
+<!-- Alquileres de espacios -->
+<section class="panel mt-4 fade-up">
+    <h2 class="section-title">Alquileres de espacios
+        {% if data.rentals %}<span class="count-badge" id="n-rental">{{ data.rentals|length }}</span>{% endif %}</h2>
+    {% if data.rentals %}
+    <table class="table align-middle table-stack mb-0">
+        <thead><tr class="text-muted-2">
+            <th>Proveedor</th><th>Tipo</th><th>Evento</th><th>Ubicación</th><th>Precio</th><th class="text-end">Acciones</th>
+        </tr></thead>
+        <tbody>
+        {% for s in data.rentals %}
+        <tr id="rental-{{ s.id }}">
+            <td data-label="Proveedor">{{ nombres.get(s.rented_by) or s.rented_by or '—' }}</td>
+            <td data-label="Tipo">{{ (s.space_type or '')|capitalize }}</td>
+            <td data-label="Evento">{{ s.event_name }}</td>
+            <td data-label="Ubicación">{{ s.location }}</td>
+            <td data-label="Precio">{{ s.price|eur }}</td>
+            <td class="text-end acciones">
+                <button class="btn btn-neon btn-sm" onclick="resolveRental('{{ s.id }}',true)">Aprobar</button>
+                <button class="btn btn-ghost btn-sm" onclick="resolveRental('{{ s.id }}',false)">Rechazar</button>
+            </td>
+        </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    {% endif %}
+    <div class="todo-al-dia" {% if data.rentals %}hidden{% endif %}>{{ ui.icon('check') }} Todo al día: no hay alquileres pendientes.</div>
+</section>
+
+<!-- Usuarios -->
+<section class="panel mt-4 fade-up">
+    <h2 class="section-title">Usuarios <span class="count-badge count-muted">{{ data.users|length }}</span></h2>
+    {% if data.users %}
+    <table class="table align-middle table-stack mb-0">
+        <thead><tr class="text-muted-2">
+            <th>Nombre</th><th>Email</th><th>Rol</th><th>Servicio</th>
+        </tr></thead>
+        <tbody>
+        {% for u in data.users %}
+        <tr>
+            <td data-label="Nombre">{{ u.name }}</td>
+            <td data-label="Email">{{ u.email }}</td>
+            <td data-label="Rol"><span class="role-pill role-pill-{{ u.role }}">{{ ROLES.get(u.role, u.role) }}</span></td>
+            <td data-label="Servicio">{{ (u.service_type or '—')|capitalize }}</td>
+        </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    {% else %}
+    {{ ui.empty('users', 'No hay usuarios registrados.') }}
+    {% endif %}
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+    // Quita la fila resuelta, baja el contador y, si no queda ninguna, ensena "Todo al dia"
+    function quitarFila(id, contador){
+        const fila = document.getElementById(id);
+        const seccion = fila.closest("section");
+        fila.remove();
+        const n = document.getElementById(contador);
+        const quedan = seccion.querySelectorAll("tbody tr").length;
+        if (n) { n.textContent = quedan; if (!quedan) n.remove(); }
+        if (!quedan) {
+            seccion.querySelector("table").remove();
+            seccion.querySelector(".todo-al-dia").hidden = false;
+        }
+    }
+    function resolveCancel(id, approve){
+        postJSON("/admin/cancellations/" + id + "/resolve", { approve }).then(d => {
+            if (d.success) { quitarFila("cancel-" + id, "n-cancel"); }
+            else { alert("No se pudo procesar"); }
+        });
+    }
+    function resolveRental(id, approve){
+        postJSON("/admin/rentals/" + id + "/resolve", { approve }).then(d => {
+            if (d.success) { quitarFila("rental-" + id, "n-rental"); }
+            else { alert("No se pudo procesar"); }
+        });
+    }
+</script>
+{% endblock %}

@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui %}
+{% block title %}Mis espacios — Subsonic{% endblock %}
+{% block content %}
+<section class="hero"><div class="eyebrow">Proveedor</div><h1>Mis espacios</h1>
+<p>Espacios que has solicitado o alquilado en los eventos del festival.</p></section>
+<div class="row g-4">
+    {% for s in data.spaces %}
+    <div class="col-md-6 col-lg-4">
+        <div class="panel h-100">
+            <div class="d-flex justify-content-between align-items-start gap-2">
+                <span class="chip">{{ (s.space_type or '')|capitalize }}</span>
+                {{ ui.status(s.status) }}
+            </div>
+            <div class="eyebrow mt-3">{{ s.event_name }}</div>
+            <h5 class="mt-1">{{ s.location }}</h5>
+            <p class="text-muted-2 mb-0">{{ s.size|num }} m² · <span class="price">{{ s.price|eur }}</span></p>
+        </div>
+    </div>
+    {% else %}
+    <div class="col-12">{{ ui.empty('store', 'Aún no has pedido ningún espacio.', '/spaces', 'Ver espacios libres') }}</div>
+    {% endfor %}
+</div>
+{% endblock %}

@@ -1,0 +1,94 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui %}
+{% block title %}Mis compras — Subsonic{% endblock %}
+{% block content %}
+<section class="hero"><div class="eyebrow">Cuenta</div><h1>Mis compras</h1></section>
+
+<h2 class="section-title">Entradas</h2>
+<div class="row g-4">
+    {% for t in data.tickets %}
+    <div class="col-md-6 col-xl-4">
+        <article class="ticket{% if t.status != 'active' %} ticket-off{% endif %}">
+            <div class="ticket-main">
+                <div class="d-flex justify-content-between align-items-start gap-2 mb-2">
+                    <span class="eyebrow">Entrada</span>
+                    {{ ui.status(t.status) }}
+                </div>
+                <h5 class="mb-1">{{ t.event_name }}</h5>
+                <p class="text-muted-2 mb-2">{{ t.pass_name }} · <span class="price">{{ t.price|eur }}</span></p>
+                <p class="meta mb-0">{{ ui.icon('calendar') }} Comprada el {{ t.purchase_date|fecha }}</p>
+            </div>
+            <div class="ticket-stub">
+                {{ ui.icon('qr', 'ico-qr') }}
+                <span>{{ (t.id or '')[-6:]|upper }}</span>
+            </div>
+            {% if t.can_cancel %}
+            <div class="ticket-actions">
+                <button class="btn btn-link btn-sm text-danger-neon p-0" data-bs-toggle="modal" data-bs-target="#confirmar"
+                        data-ticket="{{ t.id }}" data-nombre="{{ t.event_name }} · {{ t.pass_name }}">Solicitar cancelación</button>
+            </div>
+            {% endif %}
+        </article>
+    </div>
+    {% else %}
+    <div class="col-12">{{ ui.empty('ticket', 'Todavía no has comprado ninguna entrada.', '/tienda', 'Ver pases') }}</div>
+    {% endfor %}
+</div>
+
+<h2 class="section-title mt-5">Pedidos de merchandising</h2>
+{% if data.orders %}
+<div class="panel">
+    <table class="table align-middle mb-0 table-stack">
+        <thead><tr class="text-muted-2"><th>Producto</th><th>Unidades</th><th>Precio</th><th>Fecha</th></tr></thead>
+        <tbody>
+        {% for o in data.orders %}
+        <tr>
+            <td data-label="Producto">{{ o.merch_name }}</td>
+            <td data-label="Unidades">{{ o.quantity }}</td>
+            <td data-label="Precio">{{ o.price|eur }}</td>
+            <td data-label="Fecha">{{ o.purchase_date|fecha }}</td>
+        </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% else %}
+{{ ui.empty('bag', 'No has comprado merch todavía.', '/merch', 'Ir a la tienda') }}
+{% endif %}
+
+{# Confirmacion antes de pedir la cancelacion #}
+<div class="modal fade" id="confirmar" tabindex="-1" aria-labelledby="confirmar-titulo" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content panel p-0">
+            <div class="modal-header border-0">
+                <h5 class="modal-title" id="confirmar-titulo">¿Solicitar la cancelación?</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Cerrar"></button>
+            </div>
+            <div class="modal-body">
+                <p class="mb-1" id="confirmar-nombre"></p>
+                <p class="text-muted-2 small mb-0">Un administrador revisará la solicitud. Hasta entonces la entrada sigue siendo tuya.</p>
+            </div>
+            <div class="modal-footer border-0">
+                <button type="button" class="btn btn-ghost" data-bs-dismiss="modal">Volver</button>
+                <button type="button" class="btn btn-danger-neon" id="confirmar-si">Sí, solicitar</button>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+    let ticketElegido = null;
+    document.getElementById("confirmar").addEventListener("show.bs.modal", e => {
+        ticketElegido = e.relatedTarget.dataset.ticket;
+        document.getElementById("confirmar-nombre").textContent = e.relatedTarget.dataset.nombre;
+    });
+    document.getElementById("confirmar-si").addEventListener("click", () => cancelTicket(ticketElegido));
+    function cancelTicket(id){
+        postJSON("/tickets/" + id + "/cancel").then(d => {
+            if (d.success) { window.location.reload(); }
+            else { alert(d.error || "No se pudo solicitar la cancelación"); }
+        });
+    }
+</script>
+{% endblock %}

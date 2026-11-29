@@ -1,0 +1,11 @@
+# Ficheros propios del grupo: openapi-generator NO los sobrescribe al regenerar.
+requirements.txt
+README.md
+tests/test_*_api.py
+src/c3_catalogo/impl/**
+src/c3_catalogo/dao/**
+
+# Práctica 3: los Dockerfile son nuestros, el generador no los toca
+Dockerfile
+.dockerignore
+docker-compose.yaml

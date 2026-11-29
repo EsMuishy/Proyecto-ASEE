@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block title %}Espacio — Subsonic{% endblock %}
+{% block content %}
+{% set space = data.space %}
+<a href="/spaces" class="text-muted-2">&larr; Volver a espacios</a>
+<div class="row justify-content-center mt-2">
+    <div class="col-md-8">
+        <div class="panel">
+            <span class="chip">{{ space.space_type }}</span>
+            <h1 class="section-title mt-2">{{ space.event_name }}</h1>
+            <div class="row g-3 mb-3">
+                <div class="col-6"><span class="text-muted-2">Ubicación</span><div>{{ space.location }}</div></div>
+                <div class="col-6"><span class="text-muted-2">Dimensiones</span><div>{{ space.dimensions }} ({{ space.size|num }} m²)</div></div>
+                <div class="col-6"><span class="text-muted-2">Precio</span><div>{{ space.price|eur }}</div></div>
+                <div class="col-6"><span class="text-muted-2">Estado</span><div>{{ {'free':'Libre','requested':'Solicitado','rented':'Alquilado'}.get(space.status, space.status) }}</div></div>
+            </div>
+            {% if space.included_services %}
+            <div class="mb-3">
+                <div class="eyebrow mb-2">Servicios incluidos</div>
+                {% for s in space.included_services %}<span class="chip">{{ s }}</span>{% endfor %}
+            </div>
+            {% endif %}
+
+            {% if not data.can_rent %}
+                <button class="btn btn-ghost w-100" disabled>{{ data.rent_reason }}</button>
+            {% elif data.session and data.session.role == 'provider' %}
+                <button class="btn btn-neon w-100" onclick="rentSpace('{{ space.id }}')">Solicitar alquiler</button>
+            {% elif data.session %}
+                <button class="btn btn-ghost w-100" disabled>Solo los proveedores pueden alquilar espacios</button>
+            {% else %}
+                <a href="/login" class="btn btn-ghost w-100">Inicia sesión como proveedor para alquilar</a>
+            {% endif %}
+        </div>
+    </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+    function rentSpace(id){
+        postJSON("/spaces/" + id + "/rent").then(d => {
+            if (d.success) { window.location.href = "/provider/history"; }
+            else { alert(d.error || "No se pudo solicitar el alquiler"); }
+        });
+    }
+</script>
+{% endblock %}

@@ -1,0 +1,1561 @@
+# Subsonic · C7 Analítica (estadísticas y recomendaciones)
+# Especificación OpenAPI 3.0.3 — Práctica 1.2 de ASEE (UEx 2026/27).
+# Ábrela en https://editor.swagger.io o valídala en https://online.swagger.io/validator
+
+openapi: 3.0.3
+info:
+  title: Subsonic · C7 Analítica (estadísticas y recomendaciones)
+  version: 1.2.0
+  description: |-
+    Calcula **estadísticas** de negocio y genera **recomendaciones**. No es propietario de datos
+    operativos: se alimenta de los **eventos de dominio** que publican los demás componentes (que
+    recibe en `POST /domain-events`) y mantiene vistas de lectura agregadas. Acepta consistencia
+    eventual (RN-C7-03), procesa cada evento una sola vez (RN-C7-02) y nunca modifica datos de otros
+    componentes (RN-C7-01). Las colecciones `stats_*` solo guardan agregados, sin datos personales
+    (RN-C7-06). Para recomendar consulta a C2 y a C3 (I-12).
+
+    **Componente:** C7 de la arquitectura de Subsonic Festival (ver memoria de la Práctica 1, sección 4.7).
+
+    **Eventos de dominio que consume:** EV-01 UsuarioRegistrado, EV-02 RolCambiado, EV-03 EventoPublicado, EV-04 SlotProgramado, EV-05 SlotModificado, EV-06 ArtistaActualizado, EV-07 AlquilerSolicitado, EV-08 EspacioAlquilado, EV-09 AlquilerRechazado, EV-10 EntradaVendida, EV-11 CancelacionSolicitada, EV-12 EntradaCancelada, EV-13 PedidoRealizado, EV-14 StockAgotado, EV-15 EventoModificado, EV-16 PreferenciasPrivacidadCambiadas, EV-18 EspacioActualizado, EV-19 AbonoActualizado.
+
+    **Idempotencia y retención:** cada `event_uuid` procesado se guarda en `processed_events` con caducidad de 30 días (política TTL), más que la ventana máxima de reintentos del publicador (memoria 6.5).
+
+    **Convenciones:** JSON en UTF-8; fechas `YYYY-MM-DD` y fecha-hora ISO 8601; importes en euros; errores con el esquema `Error`. Las operaciones sin candado son públicas; `x-roles` indica los roles permitidos.
+  contact:
+    name: Grupo Subsonic — ASEE 2026/27 (UEx)
+  license:
+    name: Uso académico
+  x-component: C7
+  x-domain-events-consumed:
+  - EV-01 UsuarioRegistrado
+  - EV-02 RolCambiado
+  - EV-03 EventoPublicado
+  - EV-04 SlotProgramado
+  - EV-05 SlotModificado
+  - EV-06 ArtistaActualizado
+  - EV-07 AlquilerSolicitado
+  - EV-08 EspacioAlquilado
+  - EV-09 AlquilerRechazado
+  - EV-10 EntradaVendida
+  - EV-11 CancelacionSolicitada
+  - EV-12 EntradaCancelada
+  - EV-13 PedidoRealizado
+  - EV-14 StockAgotado
+  - EV-15 EventoModificado
+  - EV-16 PreferenciasPrivacidadCambiadas
+  - EV-18 EspacioActualizado
+  - EV-19 AbonoActualizado
+servers:
+- url: http://localhost:8007/api/v1
+  description: Microservicio en desarrollo local
+- url: http://localhost:8000/api/v1/c7
+  description: A través del API Gateway (C8) en un despliegue de microservicios
+tags:
+- name: Estadísticas
+  description: Métricas para el panel del administrador.
+- name: Recomendaciones
+  description: Artistas, eventos y actuaciones recomendados.
+- name: Ingesta de eventos
+  description: Recepción de eventos de dominio (uso interno).
+security:
+- bearerAuth: []
+paths:
+  /stats/summary:
+    get:
+      tags:
+      - Estadísticas
+      summary: Resumen global
+      operationId: getStatsSummary
+      description: |-
+        Ingresos, entradas vendidas, ocupación de espacios, merch y usuarios por rol. Son agregados, sin datos personales (RN-C7-06). No requiere comunicación con otros componentes.
+
+        **Roles permitidos:** admin (matriz de permisos de la memoria, sección 7.3). C8 la invoca en la interacción I-13.
+      parameters:
+      - name: event_id
+        in: query
+        required: false
+        description: Limita el resumen a un evento.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Resumen.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatsSummary'
+              example:
+                total_revenue: 1269.0
+                tickets:
+                  sold: 2
+                  revenue: 419.0
+                  by_status:
+                    active: 2
+                    cancelled: 1
+                  by_event:
+                  - event: Subsonic Belgium
+                    count: 1
+                    revenue: 299.0
+                  top_passes:
+                  - pass: Full Madness (Subsonic Belgium)
+                    count: 1
+                spaces:
+                  total: 3
+                  by_status:
+                    free: 2
+                    requested: 0
+                    rented: 1
+                  occupancy: 33.3
+                  rental_revenue: 800.0
+                merch:
+                  orders: 1
+                  units: 2
+                  revenue: 50.0
+                  top_products:
+                  - name: Camiseta Subsonic 2026
+                    units: 2
+                users:
+                  total: 5
+                  by_role:
+                    client: 1
+                    provider: 3
+                    admin: 1
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+      x-roles:
+      - admin
+  /stats/events/{event_id}:
+    parameters:
+    - name: event_id
+      in: path
+      required: true
+      description: Evento (C2).
+      schema:
+        type: string
+      example: event_belgium
+    get:
+      tags:
+      - Estadísticas
+      summary: Métricas de un evento
+      operationId: getEventStats
+      description: |-
+        Devuelve las métricas de venta y ocupación de un evento. Se calculan a partir de los eventos de dominio recibidos, sin consultar a otros componentes. No requiere comunicación con otros componentes.
+
+        **Roles permitidos:** admin (matriz de permisos de la memoria, sección 7.3). C8 la invoca en la interacción I-13.
+      parameters:
+      - name: granularity
+        in: query
+        required: false
+        description: Agrupación de la serie temporal de ventas.
+        schema:
+          type: string
+          enum:
+          - day
+          - week
+          default: day
+      responses:
+        '200':
+          description: Métricas del evento.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventStats'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+      x-roles:
+      - admin
+  /stats/merch:
+    get:
+      tags:
+      - Estadísticas
+      summary: Ventas por producto
+      operationId: getMerchStats
+      description: |-
+        Devuelve las unidades vendidas y los ingresos de cada producto. Se calculan a partir de los eventos de dominio recibidos. No requiere comunicación con otros componentes.
+
+        **Roles permitidos:** admin (matriz de permisos de la memoria, sección 7.3). C8 la invoca en la interacción I-13.
+      responses:
+        '200':
+          description: Ventas por producto.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ProductStats'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+      x-roles:
+      - admin
+  /recommendations/artists/{artist_id}:
+    parameters:
+    - name: artist_id
+      in: path
+      required: true
+      description: Artista de referencia (C3).
+      schema:
+        type: string
+      example: artist_nova
+    get:
+      tags:
+      - Recomendaciones
+      summary: Artistas similares
+      operationId: recommendArtists
+      description: |-
+        Primero artistas del mismo género y, si faltan, los que comparten evento (RN-C7-04). C8 la invoca en la interacción I-13.
+
+        **Comunicación síncrona de tipo consulta** con otros componentes (I-12):
+
+        - C7 → C3 · `GET /artists/{artist_id}`: género del artista (404 si no existe) y, con `GET /artists?genre=…`, los artistas activos del mismo género.
+        - C7 → C2 · `GET /artists/{artist_id}/slots`: actuaciones del artista, para encontrar los que comparten evento con él.
+        - C7 → C3 · `GET /artists?ids=…`: nombre e imagen de los recomendados, en una sola llamada.
+
+        Si C3 no responde se devuelve 503. Si solo falla C2 se devuelven las recomendaciones por género, sin las de evento compartido (degradación parcial).
+      parameters:
+      - name: limit
+        in: query
+        required: false
+        description: Máximo de recomendaciones.
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 20
+          default: 4
+      responses:
+        '200':
+          description: Recomendaciones ordenadas por relevancia.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ArtistRecommendation'
+              example:
+              - artist_id: artist_echo
+                name: Echo Drift
+                musicgenre: Trance
+                image: null
+                reason: shared_event
+                score: 0.6
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+      security: []
+  /recommendations/me:
+    get:
+      tags:
+      - Recomendaciones
+      summary: Recomendaciones personalizadas
+      operationId: recommendForMe
+      description: |-
+        Basadas en la afinidad por género calculada a partir de las compras del usuario (`user_affinity`). Solo se personalizan si el usuario dio su consentimiento (`recommendations_opt_in` en C1); sin consentimiento se devuelven recomendaciones genéricas (RN-C7-05). C8 la invoca en la interacción I-13. No requiere comunicación con otros componentes.
+
+        **Roles permitidos:** client.
+      parameters:
+      - name: limit
+        in: query
+        required: false
+        description: Máximo por tipo.
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 20
+          default: 5
+      responses:
+        '200':
+          description: Recomendaciones.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PersonalRecommendations'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+      x-roles:
+      - client
+  /domain-events:
+    post:
+      tags:
+      - Ingesta de eventos
+      summary: Recibir un evento de dominio
+      operationId: ingestDomainEvent
+      description: |-
+        Punto de entrada de los eventos publicados por C1–C6 (suscripción *push* del broker). El sobre es el común de la memoria (6.4) y `type` determina el esquema de `data` (discriminador). Es idempotente: si `event_uuid` ya se procesó responde 204 y no vuelve a contarlo (RN-C7-02); así el publicador, que entrega al menos una vez, puede reintentar sin duplicar métricas. Al recibir EV-16 con `recommendations_opt_in: false` borra la afinidad del usuario (RN-C7-05). Es una comunicación asíncrona por eventos: no hace llamadas síncronas a otros componentes.
+
+        **Uso interno:** solo acepta mensajes del publicador o del broker (memoria 7.2), no expuesta al cliente final a través del gateway.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DomainEvent'
+            example:
+              event_uuid: 7f3c9e1a-4b2d-4c1e-9a77-2f5d0c1b8e10
+              type: EntradaVendida
+              version: 1
+              occurred_at: '2026-09-28T18:30:00Z'
+              source: C5
+              data:
+                ticket_id: tk_8f2a91
+                user_id: u_7Hq2LmX9
+                event_id: event_belgium
+                pass_id: pass_full
+                price: 299.0
+              aggregate_id: tk_8f2a91
+              aggregate_version: 1
+      responses:
+        '204':
+          description: 'Evento aceptado (memoria, Anexo B). También se responde 204 si era un duplicado o una versión ya aplicada: la operación es idempotente y el publicador no debe reintentar.'
+        '400':
+          description: El sobre no es válido, el tipo de evento no lo consume este componente o la versión del contrato no está soportada.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                success: false
+                code: VALIDATION_ERROR
+                error: Tipo de evento desconocido o versión no soportada.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+      x-internal: true
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Contexto de seguridad `{user_id, role}` que construye el API Gateway (C8) tras autenticar al usuario y que viaja firmado en cada llamada (memoria, sección 7.2 y ADR-11). El componente toma user_id y rol de ese contexto y no vuelve a consultar el rol a C1.
+  responses:
+    Unauthorized:
+      description: Falta la autenticación o el token no es válido.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            success: false
+            code: UNAUTHENTICATED
+            error: Se requiere un token de autenticación válido.
+    Forbidden:
+      description: Autenticado, pero el rol no permite esta operación.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            success: false
+            code: FORBIDDEN
+            error: Esta operación requiere el rol 'admin'.
+    NotFound:
+      description: El recurso solicitado no existe.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            success: false
+            code: NOT_FOUND
+            error: No existe ningún recurso con ese identificador.
+    ServiceUnavailable:
+      description: Un componente del que depende esta operación no está disponible; no se ha hecho ningún cambio.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            success: false
+            code: SERVICE_UNAVAILABLE
+            error: El servicio no está disponible en este momento. Inténtelo más tarde.
+  schemas:
+    Error:
+      type: object
+      description: Formato común de error de todos los componentes.
+      required:
+      - success
+      - code
+      - error
+      properties:
+        success:
+          type: boolean
+          description: Siempre false en una respuesta de error.
+          example: false
+        code:
+          type: string
+          description: Código de error estable, útil para el cliente.
+          example: NOT_FOUND
+        error:
+          type: string
+          description: Mensaje legible para una persona.
+          example: No existe el recurso.
+        details:
+          type: object
+          additionalProperties: true
+          nullable: true
+          description: Información adicional (p. ej. campos no válidos).
+    StatsSummary:
+      type: object
+      required:
+      - total_revenue
+      - tickets
+      - spaces
+      - merch
+      - users
+      properties:
+        total_revenue:
+          type: number
+          format: double
+          minimum: 0
+          description: Entradas + alquileres + merch (€).
+        tickets:
+          description: Métricas de entradas (vendidas, canceladas, ingresos).
+          type: object
+          required:
+          - sold
+          - revenue
+          - by_status
+          - by_event
+          - top_passes
+          properties:
+            sold:
+              type: integer
+              format: int32
+              minimum: 0
+              description: Entradas no canceladas.
+            revenue:
+              type: number
+              format: double
+              minimum: 0
+            by_status:
+              type: object
+              additionalProperties:
+                type: integer
+                minimum: 0
+              description: Número de entradas por estado.
+            by_event:
+              type: array
+              items:
+                type: object
+                required:
+                - event
+                - count
+                - revenue
+                properties:
+                  event:
+                    type: string
+                  count:
+                    type: integer
+                    format: int32
+                    minimum: 0
+                  revenue:
+                    type: number
+                    format: double
+                    minimum: 0
+            top_passes:
+              type: array
+              items:
+                type: object
+                required:
+                - pass
+                - count
+                properties:
+                  pass:
+                    type: string
+                  count:
+                    type: integer
+                    format: int32
+                    minimum: 0
+        spaces:
+          description: Métricas de espacios (libres, solicitados, alquilados, ingresos).
+          type: object
+          required:
+          - total
+          - by_status
+          - occupancy
+          - rental_revenue
+          properties:
+            total:
+              type: integer
+              format: int32
+              minimum: 0
+            by_status:
+              type: object
+              properties:
+                free:
+                  type: integer
+                  format: int32
+                  minimum: 0
+                requested:
+                  type: integer
+                  format: int32
+                  minimum: 0
+                rented:
+                  type: integer
+                  format: int32
+                  minimum: 0
+            occupancy:
+              type: number
+              format: double
+              minimum: 0
+              description: Porcentaje de espacios alquilados.
+            rental_revenue:
+              type: number
+              format: double
+              minimum: 0
+        merch:
+          description: Métricas de merchandising (unidades vendidas, ingresos).
+          type: object
+          required:
+          - orders
+          - units
+          - revenue
+          - top_products
+          properties:
+            orders:
+              type: integer
+              format: int32
+              minimum: 0
+            units:
+              type: integer
+              format: int32
+              minimum: 0
+            revenue:
+              type: number
+              format: double
+              minimum: 0
+            top_products:
+              type: array
+              items:
+                type: object
+                required:
+                - name
+                - units
+                properties:
+                  name:
+                    type: string
+                  units:
+                    type: integer
+                    format: int32
+                    minimum: 0
+        users:
+          description: Número de usuarios por rol.
+          type: object
+          required:
+          - total
+          - by_role
+          properties:
+            total:
+              type: integer
+              format: int32
+              minimum: 0
+            by_role:
+              type: object
+              additionalProperties:
+                type: integer
+                minimum: 0
+              description: Número de usuarios por rol.
+    EventStats:
+      type: object
+      required:
+      - event_id
+      - tickets_sold
+      - revenue
+      properties:
+        event_id:
+          description: Identificador del evento. Pertenece a C2 (Escaleta) y aquí se usa solo como referencia.
+          type: string
+        tickets_sold:
+          description: Entradas vendidas.
+          type: integer
+          format: int32
+          minimum: 0
+        tickets_cancelled:
+          description: Entradas canceladas.
+          type: integer
+          format: int32
+          minimum: 0
+        revenue:
+          description: Ingresos en euros.
+          type: number
+          format: double
+          minimum: 0
+        quota_total:
+          type: integer
+          format: int32
+          minimum: 0
+          description: Suma de los cupos de los abonos del evento, mantenida con EV-19.
+        occupancy:
+          description: 'Porcentaje de aforo vendido (0 a 100): `tickets_sold / quota_total`.'
+          type: number
+          format: double
+          minimum: 0
+          maximum: 100
+        sales_series:
+          description: Ventas agrupadas por periodo, según `granularity`.
+          type: array
+          items:
+            type: object
+            properties:
+              period:
+                type: string
+                example: '2026-09-01'
+              tickets:
+                type: integer
+                format: int32
+                minimum: 0
+              revenue:
+                type: number
+                format: double
+                minimum: 0
+        updated_at:
+          description: Fecha y hora del último evento de dominio procesado.
+          type: string
+          format: date-time
+    ProductStats:
+      type: object
+      required:
+      - merch_id
+      - units
+      - revenue
+      properties:
+        merch_id:
+          description: Identificador del producto. Pertenece a C6 (Merchandising) y aquí se usa solo como referencia.
+          type: string
+        name:
+          description: Nombre del producto.
+          type: string
+        units:
+          description: Unidades vendidas.
+          type: integer
+          format: int32
+          minimum: 0
+        revenue:
+          description: Ingresos en euros.
+          type: number
+          format: double
+          minimum: 0
+    ArtistRecommendation:
+      type: object
+      required:
+      - artist_id
+      - name
+      - reason
+      properties:
+        artist_id:
+          description: Identificador del artista. Pertenece a C3 (Catálogo) y aquí se usa solo como referencia.
+          type: string
+        name:
+          description: Nombre artístico.
+          type: string
+        musicgenre:
+          description: Género musical (identificador de `/genres`).
+          type: string
+        image:
+          description: URL de la imagen que se muestra en la web.
+          type: string
+          format: uri
+          nullable: true
+        reason:
+          type: string
+          enum:
+          - same_genre
+          - shared_event
+          - affinity
+          description: Motivo de la recomendación.
+        score:
+          type: number
+          format: double
+          minimum: 0
+          description: Relevancia entre 0 y 1.
+    PersonalRecommendations:
+      type: object
+      required:
+      - artists
+      - events
+      - slots
+      properties:
+        artists:
+          description: Artistas recomendados.
+          type: array
+          items:
+            $ref: '#/components/schemas/ArtistRecommendation'
+        events:
+          description: Eventos recomendados.
+          type: array
+          items:
+            type: object
+            properties:
+              event_id:
+                type: string
+              name:
+                type: string
+              date:
+                type: string
+                format: date
+              score:
+                type: number
+                format: double
+                minimum: 0
+        slots:
+          description: Próximas actuaciones recomendadas.
+          type: array
+          items:
+            type: object
+            properties:
+              slot_id:
+                type: string
+              event_id:
+                type: string
+              artist_id:
+                type: string
+              artist_name:
+                type: string
+              start:
+                type: string
+                format: date-time
+              score:
+                type: number
+                format: double
+                minimum: 0
+    DomainEventEnvelope:
+      type: object
+      description: Sobre común de todos los eventos de dominio (memoria, sección 6.4). El campo `type` determina qué esquema tiene `data`. El productor lo escribe en su outbox en la misma transacción que el cambio (ADR-13) y el publicador lo entrega al menos una vez (6.5). C7 garantiza la idempotencia por `event_uuid` (`processed_events`, RN-C7-02).
+      required:
+      - event_uuid
+      - type
+      - version
+      - occurred_at
+      - source
+      - aggregate_id
+      - aggregate_version
+      - data
+      properties:
+        event_uuid:
+          type: string
+          format: uuid
+          description: Identificador único del evento, para la idempotencia.
+        type:
+          type: string
+          description: Tipo de evento (catálogo EV-01..EV-19 de la memoria, 6.4).
+        version:
+          type: integer
+          format: int32
+          minimum: 1
+          description: Versión del contrato del evento (no confundir con `aggregate_version`).
+          example: 1
+        occurred_at:
+          type: string
+          format: date-time
+          description: 'Instante en que ocurrió el hecho (UTC). Es solo informativo: no se usa para ordenar los cambios (ADR-17).'
+        source:
+          type: string
+          enum:
+          - C1
+          - C2
+          - C3
+          - C4
+          - C5
+          - C6
+          description: Componente productor.
+        aggregate_id:
+          type: string
+          description: Documento que cambió (p. ej. `event_belgium`, `slot_0001`, `tk_8f2a91`).
+          example: event_belgium
+        aggregate_version:
+          type: integer
+          format: int32
+          minimum: 1
+          description: Versión del agregado tras el cambio. El productor la incrementa en la misma transacción (P8); las réplicas aplican el cambio solo si es mayor que la versión guardada (ADR-17).
+          example: 1
+        data:
+          type: object
+          description: Contenido específico del tipo de evento.
+    UsuarioRegistradoData:
+      type: object
+      description: Contenido de EV-01 UsuarioRegistrado.
+      required:
+      - user_id
+      - role
+      properties:
+        user_id:
+          type: string
+          description: Identificador del usuario. Pertenece a C1 (Usuarios) y aquí se usa solo como referencia.
+        role:
+          type: string
+          enum:
+          - client
+          - provider
+          - admin
+          description: Rol del usuario.
+    UsuarioRegistradoEvent:
+      description: EV-01 UsuarioRegistrado, publicado por C1.
+      allOf:
+      - $ref: '#/components/schemas/DomainEventEnvelope'
+      - type: object
+        properties:
+          type:
+            type: string
+            enum:
+            - UsuarioRegistrado
+          source:
+            type: string
+            enum:
+            - C1
+          data:
+            $ref: '#/components/schemas/UsuarioRegistradoData'
+    RolCambiadoData:
+      type: object
+      description: Contenido de EV-02 RolCambiado.
+      required:
+      - user_id
+      - old_role
+      - new_role
+      properties:
+        user_id:
+          type: string
+          description: Identificador del usuario. Pertenece a C1 (Usuarios) y aquí se usa solo como referencia.
+        old_role:
+          type: string
+          enum:
+          - client
+          - provider
+          - admin
+          description: Rol anterior.
+        new_role:
+          type: string
+          enum:
+          - client
+          - provider
+          - admin
+          description: Rol nuevo.
+    RolCambiadoEvent:
+      description: EV-02 RolCambiado, publicado por C1.
+      allOf:
+      - $ref: '#/components/schemas/DomainEventEnvelope'
+      - type: object
+        properties:
+          type:
+            type: string
+            enum:
+            - RolCambiado
+          source:
+            type: string
+            enum:
+            - C1
+          data:
+            $ref: '#/components/schemas/RolCambiadoData'
+    EventoPublicadoData:
+      type: object
+      description: Contenido de EV-03 EventoPublicado.
+      required:
+      - event_id
+      - name
+      - date
+      - location
+      - status
+      properties:
+        event_id:
+          type: string
+          description: Identificador del evento. Pertenece a C2 (Escaleta) y aquí se usa solo como referencia.
+        name:
+          type: string
+          description: Nombre del evento.
+        date:
+          type: string
+          format: date
+          description: Fecha de inicio del evento.
+        end_date:
+          type: string
+          format: date
+          nullable: true
+          description: Fecha de fin del evento.
+        location:
+          type: string
+          description: Lugar de celebración.
+        status:
+          type: string
+          enum:
+          - draft
+          - published
+          - finished
+          description: Estado del evento tras el cambio.
+    EventoPublicadoEvent:
+      description: EV-03 EventoPublicado, publicado por C2.
+      allOf:
+      - $ref: '#/components/schemas/DomainEventEnvelope'
+      - type: object
+        properties:
+          type:
+            type: string
+            enum:
+            - EventoPublicado
+          source:
+            type: string
+            enum:
+            - C2
+          data:
+            $ref: '#/components/schemas/EventoPublicadoData'
+    SlotProgramadoData:
+      type: object
+      description: Contenido de EV-04 SlotProgramado. Viaja completo (no solo los campos cambiados) para que la réplica pueda sustituir su copia sin conocer el estado anterior.
+      required:
+      - slot_id
+      - event_id
+      - artist_id
+      - stage_id
+      - start
+      - end
+      - status
+      properties:
+        slot_id:
+          type: string
+          description: Identificador de la actuación. Pertenece a C2 (Escaleta) y aquí se usa solo como referencia.
+        event_id:
+          type: string
+          description: Identificador del evento. Pertenece a C2 (Escaleta) y aquí se usa solo como referencia.
+        artist_id:
+          type: string
+          description: Identificador del artista. Pertenece a C3 (Catálogo) y aquí se usa solo como referencia.
+        stage_id:
+          type: string
+          description: Espacio de tipo escenario. Pertenece a C4 (Espacios) y aquí se usa solo como referencia.
+        start:
+          type: string
+          format: date-time
+          description: Inicio de la actuación.
+        end:
+          type: string
+          format: date-time
+          description: Fin de la actuación.
+        status:
+          type: string
+          enum:
+          - scheduled
+          - confirmed
+          - cancelled
+          description: Estado de la actuación tras el cambio.
+    SlotProgramadoEvent:
+      description: EV-04 SlotProgramado, publicado por C2.
+      allOf:
+      - $ref: '#/components/schemas/DomainEventEnvelope'
+      - type: object
+        properties:
+          type:
+            type: string
+            enum:
+            - SlotProgramado
+          source:
+            type: string
+            enum:
+            - C2
+          data:
+            $ref: '#/components/schemas/SlotProgramadoData'
+    SlotModificadoData:
+      type: object
+      description: Contenido de EV-05 SlotModificado. Viaja completo (no solo los campos cambiados) para que la réplica pueda sustituir su copia sin conocer el estado anterior.
+      required:
+      - slot_id
+      - event_id
+      - artist_id
+      - stage_id
+      - start
+      - end
+      - status
+      properties:
+        slot_id:
+          type: string
+          description: Identificador de la actuación. Pertenece a C2 (Escaleta) y aquí se usa solo como referencia.
+        event_id:
+          type: string
+          description: Identificador del evento. Pertenece a C2 (Escaleta) y aquí se usa solo como referencia.
+        artist_id:
+          type: string
+          description: Identificador del artista. Pertenece a C3 (Catálogo) y aquí se usa solo como referencia.
+        previous_artist_id:
+          type: string
+          nullable: true
+          description: 'Solo si cambió el artista: artista anterior. C3 marca el slot como `moved` en ese artista con la misma versión (RN-C3-04).'
+        stage_id:
+          type: string
+          description: Espacio de tipo escenario. Pertenece a C4 (Espacios) y aquí se usa solo como referencia.
+        start:
+          type: string
+          format: date-time
+          description: Inicio de la actuación.
+        end:
+          type: string
+          format: date-time
+          description: Fin de la actuación.
+        status:
+          type: string
+          enum:
+          - scheduled
+          - confirmed
+          - cancelled
+          description: Estado de la actuación tras el cambio.
+    SlotModificadoEvent:
+      description: EV-05 SlotModificado, publicado por C2.
+      allOf:
+      - $ref: '#/components/schemas/DomainEventEnvelope'
+      - type: object
+        properties:
+          type:
+            type: string
+            enum:
+            - SlotModificado
+          source:
+            type: string
+            enum:
+            - C2
+          data:
+            $ref: '#/components/schemas/SlotModificadoData'
+    ArtistaActualizadoData:
+      type: object
+      description: Contenido de EV-06 ArtistaActualizado.
+      required:
+      - artist_id
+      - musicgenre
+      - status
+      properties:
+        artist_id:
+          type: string
+          description: Identificador del artista. Pertenece a C3 (Catálogo) y aquí se usa solo como referencia.
+        musicgenre:
+          type: string
+          description: Género principal del artista.
+        status:
+          type: string
+          enum:
+          - active
+          - archived
+          description: Estado del artista.
+    ArtistaActualizadoEvent:
+      description: EV-06 ArtistaActualizado, publicado por C3.
+      allOf:
+      - $ref: '#/components/schemas/DomainEventEnvelope'
+      - type: object
+        properties:
+          type:
+            type: string
+            enum:
+            - ArtistaActualizado
+          source:
+            type: string
+            enum:
+            - C3
+          data:
+            $ref: '#/components/schemas/ArtistaActualizadoData'
+    AlquilerSolicitadoData:
+      type: object
+      description: Contenido de EV-07 AlquilerSolicitado.
+      required:
+      - rental_id
+      - space_id
+      - provider_id
+      properties:
+        rental_id:
+          type: string
+          description: Identificador de la solicitud de alquiler. Pertenece a C4 (Espacios) y aquí se usa solo como referencia.
+        space_id:
+          type: string
+          description: Identificador del espacio. Pertenece a C4 (Espacios) y aquí se usa solo como referencia.
+        provider_id:
+          type: string
+          description: Identificador del proveedor. Pertenece a C1 (Usuarios) y aquí se usa solo como referencia.
+    AlquilerSolicitadoEvent:
+      description: EV-07 AlquilerSolicitado, publicado por C4.
+      allOf:
+      - $ref: '#/components/schemas/DomainEventEnvelope'
+      - type: object
+        properties:
+          type:
+            type: string
+            enum:
+            - AlquilerSolicitado
+          source:
+            type: string
+            enum:
+            - C4
+          data:
+            $ref: '#/components/schemas/AlquilerSolicitadoData'
+    EspacioAlquiladoData:
+      type: object
+      description: Contenido de EV-08 EspacioAlquilado.
+      required:
+      - rental_id
+      - space_id
+      - event_id
+      - provider_id
+      - price
+      properties:
+        rental_id:
+          type: string
+          description: Identificador de la solicitud de alquiler. Pertenece a C4 (Espacios) y aquí se usa solo como referencia.
+        space_id:
+          type: string
+          description: Identificador del espacio. Pertenece a C4 (Espacios) y aquí se usa solo como referencia.
+        event_id:
+          type: string
+          description: Identificador del evento. Pertenece a C2 (Escaleta) y aquí se usa solo como referencia.
+        provider_id:
+          type: string
+          description: Identificador del proveedor. Pertenece a C1 (Usuarios) y aquí se usa solo como referencia.
+        price:
+          type: number
+          format: double
+          minimum: 0
+          description: Precio del alquiler en euros, copiado del espacio.
+    EspacioAlquiladoEvent:
+      description: EV-08 EspacioAlquilado, publicado por C4.
+      allOf:
+      - $ref: '#/components/schemas/DomainEventEnvelope'
+      - type: object
+        properties:
+          type:
+            type: string
+            enum:
+            - EspacioAlquilado
+          source:
+            type: string
+            enum:
+            - C4
+          data:
+            $ref: '#/components/schemas/EspacioAlquiladoData'
+    AlquilerRechazadoData:
+      type: object
+      description: Contenido de EV-09 AlquilerRechazado.
+      required:
+      - rental_id
+      - space_id
+      properties:
+        rental_id:
+          type: string
+          description: Identificador de la solicitud de alquiler. Pertenece a C4 (Espacios) y aquí se usa solo como referencia.
+        space_id:
+          type: string
+          description: Identificador del espacio. Pertenece a C4 (Espacios) y aquí se usa solo como referencia.
+    AlquilerRechazadoEvent:
+      description: EV-09 AlquilerRechazado, publicado por C4.
+      allOf:
+      - $ref: '#/components/schemas/DomainEventEnvelope'
+      - type: object
+        properties:
+          type:
+            type: string
+            enum:
+            - AlquilerRechazado
+          source:
+            type: string
+            enum:
+            - C4
+          data:
+            $ref: '#/components/schemas/AlquilerRechazadoData'
+    EntradaVendidaData:
+      type: object
+      description: Contenido de EV-10 EntradaVendida.
+      required:
+      - ticket_id
+      - user_id
+      - event_id
+      - pass_id
+      - price
+      properties:
+        ticket_id:
+          type: string
+          description: Identificador de la entrada. Pertenece a C5 (Entradas) y aquí se usa solo como referencia.
+        user_id:
+          type: string
+          description: Identificador del usuario. Pertenece a C1 (Usuarios) y aquí se usa solo como referencia.
+        event_id:
+          type: string
+          description: Identificador del evento. Pertenece a C2 (Escaleta) y aquí se usa solo como referencia.
+        pass_id:
+          type: string
+          description: Identificador del abono. Pertenece a C5 (Entradas) y aquí se usa solo como referencia.
+        price:
+          type: number
+          format: double
+          minimum: 0
+          description: Precio pagado en euros.
+    EntradaVendidaEvent:
+      description: EV-10 EntradaVendida, publicado por C5.
+      allOf:
+      - $ref: '#/components/schemas/DomainEventEnvelope'
+      - type: object
+        properties:
+          type:
+            type: string
+            enum:
+            - EntradaVendida
+          source:
+            type: string
+            enum:
+            - C5
+          data:
+            $ref: '#/components/schemas/EntradaVendidaData'
+    CancelacionSolicitadaData:
+      type: object
+      description: Contenido de EV-11 CancelacionSolicitada.
+      required:
+      - ticket_id
+      - user_id
+      properties:
+        ticket_id:
+          type: string
+          description: Identificador de la entrada. Pertenece a C5 (Entradas) y aquí se usa solo como referencia.
+        user_id:
+          type: string
+          description: Identificador del usuario. Pertenece a C1 (Usuarios) y aquí se usa solo como referencia.
+    CancelacionSolicitadaEvent:
+      description: EV-11 CancelacionSolicitada, publicado por C5.
+      allOf:
+      - $ref: '#/components/schemas/DomainEventEnvelope'
+      - type: object
+        properties:
+          type:
+            type: string
+            enum:
+            - CancelacionSolicitada
+          source:
+            type: string
+            enum:
+            - C5
+          data:
+            $ref: '#/components/schemas/CancelacionSolicitadaData'
+    EntradaCanceladaData:
+      type: object
+      description: Contenido de EV-12 EntradaCancelada.
+      required:
+      - ticket_id
+      - event_id
+      - pass_id
+      - price
+      properties:
+        ticket_id:
+          type: string
+          description: Identificador de la entrada. Pertenece a C5 (Entradas) y aquí se usa solo como referencia.
+        event_id:
+          type: string
+          description: Identificador del evento. Pertenece a C2 (Escaleta) y aquí se usa solo como referencia.
+        pass_id:
+          type: string
+          description: Identificador del abono. Pertenece a C5 (Entradas) y aquí se usa solo como referencia.
+        price:
+          type: number
+          format: double
+          minimum: 0
+          description: Importe de la entrada cancelada en euros.
+    EntradaCanceladaEvent:
+      description: EV-12 EntradaCancelada, publicado por C5.
+      allOf:
+      - $ref: '#/components/schemas/DomainEventEnvelope'
+      - type: object
+        properties:
+          type:
+            type: string
+            enum:
+            - EntradaCancelada
+          source:
+            type: string
+            enum:
+            - C5
+          data:
+            $ref: '#/components/schemas/EntradaCanceladaData'
+    PedidoRealizadoData:
+      type: object
+      description: Contenido de EV-13 PedidoRealizado.
+      required:
+      - order_id
+      - user_id
+      - merch_id
+      - quantity
+      - price
+      properties:
+        order_id:
+          type: string
+          description: Identificador del pedido. Pertenece a C6 (Merchandising) y aquí se usa solo como referencia.
+        user_id:
+          type: string
+          description: Identificador del usuario. Pertenece a C1 (Usuarios) y aquí se usa solo como referencia.
+        merch_id:
+          type: string
+          description: Identificador del producto. Pertenece a C6 (Merchandising) y aquí se usa solo como referencia.
+        quantity:
+          type: integer
+          format: int32
+          minimum: 1
+          description: Número de unidades (RN-C6-01).
+        price:
+          type: number
+          format: double
+          minimum: 0
+          description: Precio unitario pagado en euros.
+    PedidoRealizadoEvent:
+      description: EV-13 PedidoRealizado, publicado por C6.
+      allOf:
+      - $ref: '#/components/schemas/DomainEventEnvelope'
+      - type: object
+        properties:
+          type:
+            type: string
+            enum:
+            - PedidoRealizado
+          source:
+            type: string
+            enum:
+            - C6
+          data:
+            $ref: '#/components/schemas/PedidoRealizadoData'
+    StockAgotadoData:
+      type: object
+      description: Contenido de EV-14 StockAgotado.
+      required:
+      - merch_id
+      properties:
+        merch_id:
+          type: string
+          description: Identificador del producto. Pertenece a C6 (Merchandising) y aquí se usa solo como referencia.
+    StockAgotadoEvent:
+      description: EV-14 StockAgotado, publicado por C6.
+      allOf:
+      - $ref: '#/components/schemas/DomainEventEnvelope'
+      - type: object
+        properties:
+          type:
+            type: string
+            enum:
+            - StockAgotado
+          source:
+            type: string
+            enum:
+            - C6
+          data:
+            $ref: '#/components/schemas/StockAgotadoData'
+    EventoModificadoData:
+      type: object
+      description: Contenido de EV-15 EventoModificado.
+      required:
+      - event_id
+      - name
+      - date
+      - location
+      - status
+      properties:
+        event_id:
+          type: string
+          description: Identificador del evento. Pertenece a C2 (Escaleta) y aquí se usa solo como referencia.
+        name:
+          type: string
+          description: Nombre del evento.
+        date:
+          type: string
+          format: date
+          description: Fecha de inicio del evento.
+        end_date:
+          type: string
+          format: date
+          nullable: true
+          description: Fecha de fin del evento.
+        location:
+          type: string
+          description: Lugar de celebración.
+        status:
+          type: string
+          enum:
+          - draft
+          - published
+          - finished
+          description: Estado del evento tras el cambio.
+    EventoModificadoEvent:
+      description: EV-15 EventoModificado, publicado por C2.
+      allOf:
+      - $ref: '#/components/schemas/DomainEventEnvelope'
+      - type: object
+        properties:
+          type:
+            type: string
+            enum:
+            - EventoModificado
+          source:
+            type: string
+            enum:
+            - C2
+          data:
+            $ref: '#/components/schemas/EventoModificadoData'
+    PreferenciasPrivacidadCambiadasData:
+      type: object
+      description: Contenido de EV-16 PreferenciasPrivacidadCambiadas.
+      required:
+      - user_id
+      - recommendations_opt_in
+      properties:
+        user_id:
+          type: string
+          description: Identificador del usuario. Pertenece a C1 (Usuarios) y aquí se usa solo como referencia.
+        recommendations_opt_in:
+          type: boolean
+          description: Nuevo valor del consentimiento (RN-C1-06, RN-C7-05).
+    PreferenciasPrivacidadCambiadasEvent:
+      description: EV-16 PreferenciasPrivacidadCambiadas, publicado por C1.
+      allOf:
+      - $ref: '#/components/schemas/DomainEventEnvelope'
+      - type: object
+        properties:
+          type:
+            type: string
+            enum:
+            - PreferenciasPrivacidadCambiadas
+          source:
+            type: string
+            enum:
+            - C1
+          data:
+            $ref: '#/components/schemas/PreferenciasPrivacidadCambiadasData'
+    EspacioActualizadoData:
+      type: object
+      description: Contenido de EV-18 EspacioActualizado. C7 lo usa para el total de espacios alquilables del evento (`stats_spaces.total`).
+      required:
+      - space_id
+      - event_id
+      - space_type
+      - rentable
+      - price
+      properties:
+        space_id:
+          type: string
+          description: Identificador del espacio. Pertenece a C4 (Espacios) y aquí se usa solo como referencia.
+        event_id:
+          type: string
+          description: Identificador del evento. Pertenece a C2 (Escaleta) y aquí se usa solo como referencia.
+        space_type:
+          type: string
+          enum:
+          - escenario
+          - food truck
+          - bebida
+          - merchandising
+          - entretenimiento
+          - vip
+          - camping
+          description: Tipo de espacio.
+        rentable:
+          type: boolean
+          description: false para los escenarios, que no se alquilan (RN-C4-03).
+        price:
+          type: number
+          format: double
+          minimum: 0
+          description: Precio de alquiler en euros.
+    EspacioActualizadoEvent:
+      description: EV-18 EspacioActualizado, publicado por C4.
+      allOf:
+      - $ref: '#/components/schemas/DomainEventEnvelope'
+      - type: object
+        properties:
+          type:
+            type: string
+            enum:
+            - EspacioActualizado
+          source:
+            type: string
+            enum:
+            - C4
+          data:
+            $ref: '#/components/schemas/EspacioActualizadoData'
+    AbonoActualizadoData:
+      type: object
+      description: Contenido de EV-19 AbonoActualizado. C7 lo usa para el cupo total del evento (`quota_total`) y calcular la ocupación.
+      required:
+      - pass_id
+      - event_id
+      - name
+      - price
+      - quota
+      properties:
+        pass_id:
+          type: string
+          description: Identificador del abono. Pertenece a C5 (Entradas) y aquí se usa solo como referencia.
+        event_id:
+          type: string
+          description: Identificador del evento. Pertenece a C2 (Escaleta) y aquí se usa solo como referencia.
+        name:
+          type: string
+          description: Nombre comercial del abono.
+        price:
+          type: number
+          format: double
+          minimum: 0
+          description: Precio en euros.
+        quota:
+          type: integer
+          format: int32
+          minimum: 1
+          description: Cupo total del abono.
+    AbonoActualizadoEvent:
+      description: EV-19 AbonoActualizado, publicado por C5.
+      allOf:
+      - $ref: '#/components/schemas/DomainEventEnvelope'
+      - type: object
+        properties:
+          type:
+            type: string
+            enum:
+            - AbonoActualizado
+          source:
+            type: string
+            enum:
+            - C5
+          data:
+            $ref: '#/components/schemas/AbonoActualizadoData'
+    DomainEvent:
+      description: Evento de dominio recibido. Se elige el esquema según el valor de `type`.
+      oneOf:
+      - $ref: '#/components/schemas/UsuarioRegistradoEvent'
+      - $ref: '#/components/schemas/RolCambiadoEvent'
+      - $ref: '#/components/schemas/EventoPublicadoEvent'
+      - $ref: '#/components/schemas/SlotProgramadoEvent'
+      - $ref: '#/components/schemas/SlotModificadoEvent'
+      - $ref: '#/components/schemas/ArtistaActualizadoEvent'
+      - $ref: '#/components/schemas/AlquilerSolicitadoEvent'
+      - $ref: '#/components/schemas/EspacioAlquiladoEvent'
+      - $ref: '#/components/schemas/AlquilerRechazadoEvent'
+      - $ref: '#/components/schemas/EntradaVendidaEvent'
+      - $ref: '#/components/schemas/CancelacionSolicitadaEvent'
+      - $ref: '#/components/schemas/EntradaCanceladaEvent'
+      - $ref: '#/components/schemas/PedidoRealizadoEvent'
+      - $ref: '#/components/schemas/StockAgotadoEvent'
+      - $ref: '#/components/schemas/EventoModificadoEvent'
+      - $ref: '#/components/schemas/PreferenciasPrivacidadCambiadasEvent'
+      - $ref: '#/components/schemas/EspacioActualizadoEvent'
+      - $ref: '#/components/schemas/AbonoActualizadoEvent'
+      discriminator:
+        propertyName: type
+        mapping:
+          UsuarioRegistrado: '#/components/schemas/UsuarioRegistradoEvent'
+          RolCambiado: '#/components/schemas/RolCambiadoEvent'
+          EventoPublicado: '#/components/schemas/EventoPublicadoEvent'
+          SlotProgramado: '#/components/schemas/SlotProgramadoEvent'
+          SlotModificado: '#/components/schemas/SlotModificadoEvent'
+          ArtistaActualizado: '#/components/schemas/ArtistaActualizadoEvent'
+          AlquilerSolicitado: '#/components/schemas/AlquilerSolicitadoEvent'
+          EspacioAlquilado: '#/components/schemas/EspacioAlquiladoEvent'
+          AlquilerRechazado: '#/components/schemas/AlquilerRechazadoEvent'
+          EntradaVendida: '#/components/schemas/EntradaVendidaEvent'
+          CancelacionSolicitada: '#/components/schemas/CancelacionSolicitadaEvent'
+          EntradaCancelada: '#/components/schemas/EntradaCanceladaEvent'
+          PedidoRealizado: '#/components/schemas/PedidoRealizadoEvent'
+          StockAgotado: '#/components/schemas/StockAgotadoEvent'
+          EventoModificado: '#/components/schemas/EventoModificadoEvent'
+          PreferenciasPrivacidadCambiadas: '#/components/schemas/PreferenciasPrivacidadCambiadasEvent'
+          EspacioActualizado: '#/components/schemas/EspacioActualizadoEvent'
+          AbonoActualizado: '#/components/schemas/AbonoActualizadoEvent'

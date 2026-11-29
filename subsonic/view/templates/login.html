@@ -1,0 +1,83 @@
+{% extends "base.html" %}
+{% block title %}Entrar — Subsonic{% endblock %}
+
+{% block content %}
+<div class="row justify-content-center mt-5">
+    <div class="col-md-6 col-lg-5">
+        <div class="panel">
+            <div class="eyebrow mb-2">Acceso</div>
+            <h3 class="mb-4">Inicia sesión</h3>
+
+            {% if firebase_enabled %}
+            <button id="google-login" class="btn btn-neon w-100 mb-3">Continuar con Google</button>
+
+            <div class="text-center text-muted-2 my-2">o con email</div>
+            <input type="email" id="email" class="form-control mb-2" placeholder="Email" autocomplete="email">
+            <input type="password" id="password" class="form-control mb-3" placeholder="Contraseña (mín. 6)" autocomplete="current-password">
+            <div class="d-flex gap-2">
+                <button id="email-login" class="btn btn-ghost flex-fill">Entrar</button>
+                <button id="email-register" class="btn btn-ghost flex-fill">Registrarme</button>
+            </div>
+            {% else %}
+            <p class="text-muted-2 small mb-3">
+                El login con Google/email está desactivado porque no hay
+                <code>firebase_web_config.json</code> (ver README). Usa el acceso de prueba.
+            </p>
+            {% endif %}
+
+            {% if allow_demo_login %}
+            <div class="divider-text my-3">Acceso de prueba</div>
+            <div class="d-grid gap-2">
+                <a href="/demo-login/client" class="btn btn-ghost">Entrar como cliente</a>
+                <a href="/demo-login/provider" class="btn btn-ghost">Entrar como proveedor</a>
+                <a href="/demo-login/admin" class="btn btn-ghost">Entrar como administrador</a>
+            </div>
+            {% endif %}
+
+            <p id="error" class="text-danger mt-3 mb-0"></p>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+{% if firebase_enabled %}
+<script>
+    const errBox = document.getElementById("error");
+    const fail = e => errBox.textContent = (e && e.message) || "No se pudo iniciar sesión";
+
+    // 1) Firebase Auth autentica en el navegador y nos da un ID token.
+    // 2) Se lo mandamos al back-end, que lo verifica con el Admin SDK y crea la sesión.
+    function sendToken(token){
+        return postJSON("/login", { token }).then(d => {
+            if (d.success) { window.location.href = "/dashboard"; }
+            else { fail({ message: d.error }); }
+        });
+    }
+    function requireAuth(){
+        if (!window.auth) { throw new Error("Firebase no ha cargado (¿sin conexión?). Usa el acceso de prueba."); }
+        return window.auth;
+    }
+    const creds = () => [document.getElementById("email").value, document.getElementById("password").value];
+
+    document.getElementById("google-login").addEventListener("click", () => {
+        try {
+            requireAuth().signInWithPopup(new firebase.auth.GoogleAuthProvider())
+                .then(r => r.user.getIdToken()).then(sendToken).catch(fail);
+        } catch (e) { fail(e); }
+    });
+    document.getElementById("email-login").addEventListener("click", () => {
+        try {
+            requireAuth().signInWithEmailAndPassword(...creds())
+                .then(r => r.user.getIdToken()).then(sendToken).catch(fail);
+        } catch (e) { fail(e); }
+    });
+    document.getElementById("email-register").addEventListener("click", () => {
+        try {
+            requireAuth().createUserWithEmailAndPassword(...creds())
+                .then(r => r.user.getIdToken()).then(sendToken).catch(fail);
+        } catch (e) { fail(e); }
+    });
+</script>
+{% endif %}
+{% endblock %}

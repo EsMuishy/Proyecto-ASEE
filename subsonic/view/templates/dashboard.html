@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui %}
+{% block title %}Inicio — Subsonic{% endblock %}
+{% block content %}
+<section class="hero">
+    <div class="eyebrow">Hola, {{ data.session.name or data.session.email_user }}</div>
+    <h1>Tu panel</h1>
+</section>
+
+{% if data.session.role == 'provider' %}
+{# ---------------- PROVEEDOR ---------------- #}
+<div class="row g-2 g-md-3 mb-4">
+    <div class="col-4"><div class="panel stat">{{ ui.icon('store', 'stat-ico') }}<span>Libres</span><strong>{{ data.spaces|length }}</strong></div></div>
+    <div class="col-4"><div class="panel stat">{{ ui.icon('inbox', 'stat-ico') }}<span>Mis espacios</span><strong>{{ data.my_spaces|length }}</strong></div></div>
+    <div class="col-4"><div class="panel stat">{{ ui.icon('users', 'stat-ico') }}<span>Perfil</span><a href="/profile" class="btn btn-ghost btn-sm mt-1">Editar</a></div></div>
+</div>
+<h2 class="section-title">Espacios libres para tu negocio</h2>
+<div class="row g-4">
+    {% for s in data.spaces %}
+    <div class="col-md-6 col-lg-4">
+        <div class="card subsonic h-100"><div class="card-body d-flex flex-column">
+            <span class="chip">{{ (s.space_type or '')|capitalize }}</span>
+            <div class="eyebrow mt-3">{{ s.event_name }}</div>
+            <h5 class="card-title mt-1">{{ ui.icon('pin') }} {{ s.location }}</h5>
+            <p class="meta mb-3">{% if s.size %}{{ s.size|num }} m² · {% endif %}<span class="price">{{ s.price|eur }}</span></p>
+            <a href="/spaces/{{ s.id }}" class="btn btn-ghost btn-sm w-100 mt-auto">Ver detalle</a>
+        </div></div>
+    </div>
+    {% else %}<div class="col-12">{{ ui.empty('store', 'No hay espacios libres ahora mismo.') }}</div>{% endfor %}
+</div>
+
+{% else %}
+{# ---------------- CLIENTE ---------------- #}
+{% set active = data.tickets | selectattr('status', 'equalto', 'active') | list %}
+<div class="row g-2 g-md-3 mb-4">
+    <div class="col-4"><div class="panel stat">{{ ui.icon('ticket', 'stat-ico') }}<span>Entradas</span><strong>{{ active|length }}</strong></div></div>
+    <div class="col-4"><div class="panel stat">{{ ui.icon('calendar', 'stat-ico') }}<span>Eventos</span><strong>{{ data.events|length }}</strong></div></div>
+    <div class="col-4"><div class="panel stat">{{ ui.icon('bag', 'stat-ico') }}<span>Compras</span><a href="/my-tickets" class="btn btn-ghost btn-sm mt-1">Ver</a></div></div>
+</div>
+<h2 class="section-title">Próximos eventos</h2>
+<div class="row g-4">
+    {% for event in data.events %}
+    <div class="col-md-6 col-lg-4">
+        <div class="card subsonic">
+            {% if event.image %}<img src="{{ event.image }}" onerror="this.onerror=null;this.src='/static/placeholder.svg'" class="card-img-top" alt="{{ event.name }}">{% endif %}
+            <div class="card-body">
+                <span class="badge badge-date mb-2">{{ event.date|fecha }}</span>
+                <h5 class="card-title">{{ event.name }}</h5>
+                <a href="/events/{{ event.id }}" class="btn btn-ghost btn-sm w-100">Ver detalle</a>
+            </div>
+        </div>
+    </div>
+    {% else %}<div class="col-12">{{ ui.empty('calendar', 'No hay eventos disponibles.') }}</div>{% endfor %}
+</div>
+{% endif %}
+{% endblock %}

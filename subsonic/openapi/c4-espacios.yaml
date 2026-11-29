@@ -1,0 +1,1185 @@
+# Subsonic · C4 Espacios
+# Especificación OpenAPI 3.0.3 — Práctica 1.2 de ASEE (UEx 2026/27).
+# Ábrela en https://editor.swagger.io o valídala en https://online.swagger.io/validator
+
+openapi: 3.0.3
+info:
+  title: Subsonic · C4 Espacios
+  version: 1.2.0
+  description: |-
+    Inventario físico del recinto de cada evento (escenarios, food trucks, barras, puestos de
+    merchandising, zonas VIP, camping…) y su **alquiler a proveedores** con aprobación del
+    administrador. Ciclo de un espacio: `free` → `requested` → `rented` (o de nuevo `free` si se
+    rechaza). Cada solicitud queda registrada como un `Rental`, que es la fuente de verdad del alquiler:
+    el estado del espacio es una proyección que se escribe en la misma transacción (RN-C4-05).
+    No depende de ningún componente de forma síncrona: consume EV-17, EV-03 y EV-15 de C2 para mantener la
+    réplica `event_refs` (ADR-10, ADR-16), que incluye los eventos en borrador para poder preparar el
+    recinto antes de publicarlos y recibe el rol del usuario en el contexto de seguridad de C8 (ADR-11).
+
+    **Componente:** C4 de la arquitectura de Subsonic Festival (ver memoria de la Práctica 1, sección 4.4).
+
+    **Eventos de dominio que publica:** EV-07 AlquilerSolicitado, EV-08 EspacioAlquilado, EV-09 AlquilerRechazado, EV-18 EspacioActualizado. Se escriben en `outbox_c4` en la misma transacción que el cambio (ADR-13).
+
+    **Visibilidad según el estado del evento (RN-C4-06, RN-C2-05):** en eventos `draft` solo el administrador ve y prepara espacios; en `published` se ven y se alquilan; en `finished` todo es de solo lectura.
+
+    **Eventos de dominio que consume** (en `POST /domain-events`): EV-17 EventoCreado, EV-03 EventoPublicado y EV-15 EventoModificado, de C2.
+
+    **Convenciones:** JSON en UTF-8; fechas `YYYY-MM-DD` y fecha-hora ISO 8601; importes en euros; errores con el esquema `Error`. Las operaciones sin candado son públicas; `x-roles` indica los roles permitidos.
+  contact:
+    name: Grupo Subsonic — ASEE 2026/27 (UEx)
+  license:
+    name: Uso académico
+  x-component: C4
+  x-domain-events-published:
+  - EV-07 AlquilerSolicitado
+  - EV-08 EspacioAlquilado
+  - EV-09 AlquilerRechazado
+  - EV-18 EspacioActualizado
+  x-domain-events-consumed:
+  - EV-17 EventoCreado
+  - EV-03 EventoPublicado
+  - EV-15 EventoModificado
+servers:
+- url: http://localhost:8004/api/v1
+  description: Microservicio en desarrollo local
+- url: http://localhost:8000/api/v1/c4
+  description: A través del API Gateway (C8) en un despliegue de microservicios
+tags:
+- name: Espacios
+  description: Catálogo de espacios del recinto.
+- name: Alquileres
+  description: Solicitudes de alquiler de proveedores y su resolución.
+- name: Interno
+  description: Operaciones para otros componentes.
+security:
+- bearerAuth: []
+paths:
+  /spaces:
+    get:
+      tags:
+      - Espacios
+      summary: Listar y filtrar espacios
+      operationId: listSpaces
+      description: |-
+        Devuelve los espacios del recinto, con filtros por evento, tipo, tamaño, ubicación, precio y estado. **Autenticación opcional:** sin contexto o con rol `client` o `provider` solo devuelve espacios de eventos `published` o `finished` según `event_refs`; el rol `admin` ve también los de eventos en borrador. No requiere comunicación con otros componentes.
+      parameters:
+      - name: event_id
+        in: query
+        required: false
+        description: Evento.
+        schema:
+          type: string
+        example: event_belgium
+      - name: space_type
+        in: query
+        required: false
+        description: Tipo de espacio.
+        schema:
+          $ref: '#/components/schemas/SpaceType'
+      - name: max_size
+        in: query
+        required: false
+        description: Superficie máxima (m²).
+        schema:
+          type: number
+          minimum: 0
+      - name: location
+        in: query
+        required: false
+        description: Subcadena de la ubicación.
+        schema:
+          type: string
+      - name: max_price
+        in: query
+        required: false
+        description: Precio máximo (€).
+        schema:
+          type: number
+          minimum: 0
+      - name: status
+        in: query
+        required: false
+        description: Estado. Por defecto, todos.
+        schema:
+          $ref: '#/components/schemas/SpaceStatus'
+      - name: limit
+        in: query
+        required: false
+        description: Número máximo de resultados.
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 50
+      - name: offset
+        in: query
+        required: false
+        description: Número de resultados a saltar (paginación).
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+      responses:
+        '200':
+          description: Espacios.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Space'
+              example:
+              - space_id: space_ft_01
+                event_id: event_belgium
+                event_name: Subsonic Belgium
+                space_type: food truck
+                location: Zona Norte
+                dimensions: 6x3 m
+                size: 18
+                capacity: null
+                price: 800.0
+                included_services:
+                - Electricidad
+                - Agua
+                status: free
+                rented_by: null
+        '400':
+          $ref: '#/components/responses/BadRequest'
+      security:
+      - {}
+      - bearerAuth: []
+    post:
+      tags:
+      - Espacios
+      summary: Crear un espacio
+      operationId: createSpace
+      description: |-
+        Da de alta un espacio del recinto de un evento. Se crea en estado `free`. Se admiten eventos `draft` o `published` según la réplica `event_refs`, para preparar el recinto (y sus escenarios) antes de publicar el evento (RN-C4-06, ADR-16); nunca `finished`. Publica EV-18 EspacioActualizado para que C7 conozca los espacios alquilables del evento. No requiere comunicación síncrona con otros componentes.
+
+        **Roles permitidos:** admin.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SpaceCreate'
+            example:
+              event_id: event_belgium
+              space_type: food truck
+              location: Zona Norte
+              dimensions: 6x3 m
+              size: 18
+              capacity: 4
+              price: 450.0
+              included_services:
+              - electricidad
+              - agua
+      responses:
+        '201':
+          description: Espacio creado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Space'
+              example:
+                space_id: space_ft_01
+                event_id: event_belgium
+                event_name: Subsonic Belgium
+                space_type: food truck
+                location: Zona Norte
+                dimensions: 6x3 m
+                size: 18
+                capacity: null
+                price: 800.0
+                included_services:
+                - Electricidad
+                - Agua
+                status: free
+                rented_by: null
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: 'El evento ha finalizado, o todavía no está en la réplica `event_refs` (consistencia eventual: el EV-17 aún no ha llegado; se puede reintentar en unos segundos).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                finalizado:
+                  summary: Evento finalizado
+                  value:
+                    success: false
+                    code: CONFLICT
+                    error: El evento ha finalizado y no admite cambios.
+                desconocido:
+                  summary: Evento aún no replicado
+                  value:
+                    success: false
+                    code: CONFLICT
+                    error: El evento todavía no está disponible en este componente.
+      x-roles:
+      - admin
+  /spaces/{space_id}:
+    parameters:
+    - name: space_id
+      in: path
+      required: true
+      description: Identificador del espacio.
+      schema:
+        type: string
+      example: space_ft_01
+    get:
+      tags:
+      - Espacios
+      summary: Obtener un espacio
+      operationId: getSpace
+      description: |-
+        Devuelve un espacio a partir de su identificador. **Autenticación opcional:** un espacio de un evento en borrador solo lo ve el rol `admin`; para el resto responde 404 (RN-C2-05). No requiere comunicación con otros componentes.
+      responses:
+        '200':
+          description: Espacio.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Space'
+              example:
+                space_id: space_ft_01
+                event_id: event_belgium
+                event_name: Subsonic Belgium
+                space_type: food truck
+                location: Zona Norte
+                dimensions: 6x3 m
+                size: 18
+                capacity: null
+                price: 800.0
+                included_services:
+                - Electricidad
+                - Agua
+                status: free
+                rented_by: null
+        '404':
+          $ref: '#/components/responses/NotFound'
+      security:
+      - {}
+      - bearerAuth: []
+    patch:
+      tags:
+      - Espacios
+      summary: Modificar un espacio
+      operationId: updateSpace
+      description: |-
+        Modifica los datos de un espacio. No se puede cambiar `space_type` de un espacio solicitado o alquilado, ni modificar espacios de eventos `finished` (RN-C4-06). Publica EV-18 EspacioActualizado. No requiere comunicación con otros componentes.
+
+        **Roles permitidos:** admin.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SpaceUpdate'
+            example:
+              price: 500.0
+              included_services:
+              - electricidad
+              - agua
+              - mobiliario
+      responses:
+        '200':
+          description: Espacio actualizado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Space'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: El espacio está solicitado o alquilado y se intenta cambiar su tipo, o el evento ha finalizado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                success: false
+                code: CONFLICT
+                error: El evento ha finalizado y no admite cambios.
+      x-roles:
+      - admin
+  /spaces/{space_id}/rentals:
+    parameters:
+    - name: space_id
+      in: path
+      required: true
+      description: Identificador del espacio.
+      schema:
+        type: string
+      example: space_ft_01
+    post:
+      tags:
+      - Alquileres
+      summary: Solicitar el alquiler de un espacio
+      operationId: requestRental
+      description: |-
+        Solo proveedores (RN-C4-02) y solo espacios `free` (RN-C4-01) de eventos `published` según `event_refs` (RN-C4-06): en borrador o finalizados no se admiten solicitudes. Los escenarios no se alquilan (RN-C4-03). Crea el `Rental` en estado `pending`, con el mensaje opcional del proveedor en `provider_comment`, y pasa el espacio a `requested` en la misma transacción (RN-C4-05). Publica EV-07. Si dos proveedores solicitan a la vez el mismo espacio, la transacción de uno de ellos falla con 409 (RN-C4-05).
+
+        El rol del solicitante se toma del contexto de seguridad que envía C8 (ADR-11), así que no requiere comunicación con otros componentes. C8 la invoca en la interacción I-10.
+
+        **Roles permitidos:** provider.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                comment:
+                  type: string
+                  maxLength: 500
+                  description: Mensaje opcional para el administrador (como máximo 500 caracteres).
+                  example: Food truck de hamburguesas, 2 personas.
+            example:
+              comment: Food truck de hamburguesas, 2 personas.
+      responses:
+        '201':
+          description: Solicitud creada.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Rental'
+              example:
+                rental_id: rental_0001
+                space_id: space_ft_01
+                provider_id: prov_burger
+                status: pending
+                requested_at: '2026-09-20T12:00:00Z'
+                resolved_at: null
+                comment: null
+                provider_comment: Food truck de hamburguesas, 2 personas.
+        '400':
+          description: El comentario supera los 500 caracteres.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                success: false
+                code: VALIDATION_ERROR
+                error: El comentario no puede superar los 500 caracteres.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: El espacio no está libre (RN-C4-01), es un escenario y no se alquila (RN-C4-03), o su evento no está publicado según `event_refs` (RN-C4-06).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                noLibre:
+                  summary: Espacio no libre
+                  value:
+                    success: false
+                    code: CONFLICT
+                    error: El espacio no está libre.
+                escenario:
+                  summary: Los escenarios no se alquilan
+                  value:
+                    success: false
+                    code: CONFLICT
+                    error: Los escenarios no son alquilables.
+                eventoNoPublicado:
+                  summary: Evento no publicado
+                  value:
+                    success: false
+                    code: CONFLICT
+                    error: El evento del espacio no está publicado.
+      x-roles:
+      - provider
+  /rentals:
+    get:
+      tags:
+      - Alquileres
+      summary: Listar solicitudes de alquiler
+      operationId: listRentals
+      description: |-
+        Devuelve las solicitudes de alquiler, con la opción de filtrar por estado (p. ej. las pendientes de resolver). No requiere comunicación con otros componentes.
+
+        **Roles permitidos:** admin.
+      parameters:
+      - name: status
+        in: query
+        required: false
+        description: Estado de la solicitud.
+        schema:
+          $ref: '#/components/schemas/RentalStatus'
+        example: pending
+      - name: event_id
+        in: query
+        required: false
+        description: Evento.
+        schema:
+          type: string
+      - name: limit
+        in: query
+        required: false
+        description: Número máximo de resultados.
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 50
+      - name: offset
+        in: query
+        required: false
+        description: Número de resultados a saltar (paginación).
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+      responses:
+        '200':
+          description: Solicitudes.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/RentalDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+      x-roles:
+      - admin
+  /rentals/me:
+    get:
+      tags:
+      - Alquileres
+      summary: Mis solicitudes y alquileres
+      operationId: listMyRentals
+      description: |-
+        Devuelve las solicitudes y los alquileres del proveedor autenticado. No requiere comunicación con otros componentes.
+
+        **Roles permitidos:** provider.
+      responses:
+        '200':
+          description: Solicitudes del proveedor autenticado.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/RentalDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+      x-roles:
+      - provider
+  /rentals/{rental_id}:
+    parameters:
+    - name: rental_id
+      in: path
+      required: true
+      description: Identificador de la solicitud.
+      schema:
+        type: string
+      example: rental_0001
+    get:
+      tags:
+      - Alquileres
+      summary: Obtener una solicitud
+      operationId: getRental
+      description: |-
+        Accesible para el proveedor que la hizo y para el administrador. No requiere comunicación con otros componentes.
+
+        **Roles permitidos:** provider, admin.
+      responses:
+        '200':
+          description: Solicitud.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RentalDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+      x-roles:
+      - provider
+      - admin
+  /rentals/{rental_id}/resolution:
+    parameters:
+    - name: rental_id
+      in: path
+      required: true
+      description: Identificador de la solicitud.
+      schema:
+        type: string
+      example: rental_0001
+    post:
+      tags:
+      - Alquileres
+      summary: Aprobar o rechazar una solicitud
+      operationId: resolveRental
+      description: |-
+        Aprobar: espacio `rented` y EV-08. Rechazar: espacio `free`, `rented_by` vacío (RN-C4-04) y EV-09. El `Rental` (con `resolved_at` y `resolved_by` tomado del contexto de seguridad), la proyección del espacio y el evento del outbox se escriben en la misma transacción (RN-C4-05). No se resuelven solicitudes de eventos `finished`. C8 la invoca en la interacción I-10. No requiere comunicación con otros componentes.
+
+        **Roles permitidos:** admin.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Resolution'
+            example:
+              approve: true
+              comment: Aprobado.
+      responses:
+        '200':
+          description: Solicitud resuelta.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RentalDetail'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: La solicitud ya estaba resuelta.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                success: false
+                code: CONFLICT
+                error: La solicitud ya estaba resuelta.
+      x-roles:
+      - admin
+  /events/{event_id}/stages:
+    parameters:
+    - name: event_id
+      in: path
+      required: true
+      description: Evento (C2).
+      schema:
+        type: string
+      example: event_belgium
+    get:
+      tags:
+      - Interno
+      summary: Escenarios de un evento
+      operationId: listEventStages
+      description: |-
+        Interacción I-05 (C2 → C4): C2 valida el escenario de una actuación (RN-C2-04). Incluye los escenarios de eventos en borrador, porque C2 admite actuaciones en `draft` (ADR-16). Si el evento no tiene escenarios devuelve una lista vacía, por eso no hay 404: los eventos pertenecen a C2. No requiere comunicación con otros componentes.
+
+        **Uso interno:** llamada entre componentes, no expuesta al cliente final a través del gateway.
+      responses:
+        '200':
+          description: Espacios de tipo escenario.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Space'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+      x-internal: true
+  /domain-events:
+    post:
+      tags:
+      - Interno
+      summary: Recibir un evento de dominio para la réplica local
+      operationId: ingestDomainEvent
+      description: |-
+        Recibe EV-17 EventoCreado, EV-03 EventoPublicado y EV-15 EventoModificado de C2 y mantiene la réplica `event_refs` (`event_id`, `name`, `date`, `end_date`, `status`, `version`) y la caché `event_name` de los espacios del evento (memoria 5.4). EV-17 da de alta el borrador (ADR-16). Un cambio solo se aplica si su `aggregate_version` es mayor que la versión guardada; si no, se descarta y se responde igualmente 204 (ADR-17). Con `event_refs` C4 aplica la RN-C4-06 sin consultar a C2.
+
+        El sobre es el común de la memoria (6.4) y `type` determina el esquema de `data` (discriminador). Es una comunicación asíncrona por eventos: no hace llamadas síncronas a otros componentes.
+
+        **Uso interno:** solo acepta mensajes del publicador o del broker (memoria 7.2); no expuesto al cliente final a través del gateway.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DomainEvent'
+            examples:
+              creado:
+                summary: EV-17 EventoCreado (borrador)
+                value:
+                  event_uuid: 9a1b2c3d-4e5f-4a6b-8c7d-0e1f2a3b4c5d
+                  type: EventoCreado
+                  version: 1
+                  occurred_at: '2026-02-10T09:00:00Z'
+                  source: C2
+                  aggregate_id: event_belgium
+                  aggregate_version: 1
+                  data:
+                    event_id: event_belgium
+                    name: Subsonic Belgium
+                    date: '2026-07-24'
+                    end_date: '2026-07-26'
+                    status: draft
+              publicado:
+                summary: EV-03 EventoPublicado
+                value:
+                  event_uuid: 5d1c8a2e-7b3f-4e6a-8c19-2f0e4d6b9a31
+                  type: EventoPublicado
+                  version: 1
+                  occurred_at: '2026-03-01T09:00:00Z'
+                  source: C2
+                  data:
+                    event_id: event_belgium
+                    name: Subsonic Belgium
+                    date: '2026-07-24'
+                    end_date: '2026-07-26'
+                    location: Boom, Bélgica
+                    status: published
+                  aggregate_id: event_belgium
+                  aggregate_version: 2
+      responses:
+        '204':
+          description: 'Evento aceptado (memoria, Anexo B). También se responde 204 si era un duplicado o una versión ya aplicada: la operación es idempotente y el publicador no debe reintentar.'
+        '400':
+          description: El sobre no es válido, el tipo de evento no lo consume este componente o la versión del contrato no está soportada.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                success: false
+                code: VALIDATION_ERROR
+                error: Tipo de evento no admitido por este componente.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+      x-internal: true
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Contexto de seguridad `{user_id, role}` que construye el API Gateway (C8) tras autenticar al usuario y que viaja firmado en cada llamada (memoria, sección 7.2 y ADR-11). El componente toma user_id y rol de ese contexto y no vuelve a consultar el rol a C1.
+  responses:
+    BadRequest:
+      description: Petición mal formada o con datos no válidos.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            success: false
+            code: VALIDATION_ERROR
+            error: El campo 'quantity' debe ser un entero mayor o igual que 1.
+    Unauthorized:
+      description: Falta la autenticación o el token no es válido.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            success: false
+            code: UNAUTHENTICATED
+            error: Se requiere un token de autenticación válido.
+    Forbidden:
+      description: Autenticado, pero el rol no permite esta operación.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            success: false
+            code: FORBIDDEN
+            error: Esta operación requiere el rol 'admin'.
+    NotFound:
+      description: El recurso solicitado no existe.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            success: false
+            code: NOT_FOUND
+            error: No existe ningún recurso con ese identificador.
+  schemas:
+    Error:
+      type: object
+      description: Formato común de error de todos los componentes.
+      required:
+      - success
+      - code
+      - error
+      properties:
+        success:
+          type: boolean
+          description: Siempre false en una respuesta de error.
+          example: false
+        code:
+          type: string
+          description: Código de error estable, útil para el cliente.
+          example: NOT_FOUND
+        error:
+          type: string
+          description: Mensaje legible para una persona.
+          example: No existe el recurso.
+        details:
+          type: object
+          additionalProperties: true
+          nullable: true
+          description: Información adicional (p. ej. campos no válidos).
+    SpaceType:
+      type: string
+      enum:
+      - escenario
+      - food truck
+      - bebida
+      - merchandising
+      - entretenimiento
+      - vip
+      - camping
+      description: Tipo de espacio.
+      example: food truck
+    SpaceStatus:
+      type: string
+      enum:
+      - free
+      - requested
+      - rented
+      description: Estado del espacio.
+      example: free
+    RentalStatus:
+      type: string
+      enum:
+      - pending
+      - approved
+      - rejected
+      description: Estado de la solicitud.
+      example: pending
+    Space:
+      type: object
+      required:
+      - space_id
+      - event_id
+      - space_type
+      - price
+      - status
+      properties:
+        space_id:
+          description: Identificador único del espacio, asignado por este componente.
+          type: string
+          example: space_ft_01
+        event_id:
+          description: Identificador del evento. Pertenece a C2 (Escaleta) y aquí se usa solo como referencia.
+          type: string
+          example: event_belgium
+        event_name:
+          type: string
+          description: Copia del nombre del evento.
+          example: Subsonic Belgium
+        space_type:
+          $ref: '#/components/schemas/SpaceType'
+        location:
+          description: Zona del recinto donde está el espacio.
+          type: string
+          example: Zona Norte
+        dimensions:
+          description: Medidas del espacio, en texto libre (p. ej. `6x3 m`).
+          type: string
+          example: 6x3 m
+        size:
+          type: number
+          format: double
+          minimum: 0
+          description: Superficie en m².
+          example: 18
+        capacity:
+          type: integer
+          format: int32
+          minimum: 0
+          description: Aforo.
+          nullable: true
+        price:
+          type: number
+          format: double
+          minimum: 0
+          description: Precio de alquiler en euros.
+          example: 800.0
+        included_services:
+          description: Servicios que incluye el alquiler (luz, agua, mobiliario…).
+          type: array
+          items:
+            type: string
+            example: Electricidad
+        status:
+          $ref: '#/components/schemas/SpaceStatus'
+        rented_by:
+          type: string
+          description: user_id del proveedor (C1).
+          nullable: true
+    SpaceCreate:
+      type: object
+      required:
+      - event_id
+      - space_type
+      - location
+      - price
+      properties:
+        event_id:
+          description: Identificador del evento. Pertenece a C2 (Escaleta) y aquí se usa solo como referencia.
+          type: string
+        space_type:
+          $ref: '#/components/schemas/SpaceType'
+        location:
+          description: Zona del recinto donde está el espacio.
+          type: string
+        dimensions:
+          description: Medidas del espacio, en texto libre (p. ej. `6x3 m`).
+          type: string
+        size:
+          description: Superficie del espacio en metros cuadrados.
+          type: number
+          format: double
+          minimum: 0
+        capacity:
+          description: Aforo máximo de personas del espacio.
+          type: integer
+          format: int32
+          minimum: 0
+        price:
+          description: Precio del alquiler del espacio en euros.
+          type: number
+          format: double
+          minimum: 0
+        included_services:
+          description: Servicios que incluye el alquiler (luz, agua, mobiliario…).
+          type: array
+          items:
+            type: string
+    SpaceUpdate:
+      type: object
+      minProperties: 1
+      properties:
+        location:
+          description: Zona del recinto donde está el espacio.
+          type: string
+        dimensions:
+          description: Medidas del espacio, en texto libre (p. ej. `6x3 m`).
+          type: string
+        size:
+          description: Superficie del espacio en metros cuadrados.
+          type: number
+          format: double
+          minimum: 0
+        capacity:
+          description: Aforo máximo de personas del espacio.
+          type: integer
+          format: int32
+          minimum: 0
+        price:
+          description: Precio del alquiler del espacio en euros.
+          type: number
+          format: double
+          minimum: 0
+        included_services:
+          description: Servicios que incluye el alquiler (luz, agua, mobiliario…).
+          type: array
+          items:
+            type: string
+    Rental:
+      type: object
+      required:
+      - rental_id
+      - space_id
+      - provider_id
+      - status
+      - requested_at
+      properties:
+        rental_id:
+          description: Identificador único de la solicitud de alquiler, asignado por este componente.
+          type: string
+          example: rental_0001
+        space_id:
+          description: Identificador único del espacio, asignado por este componente.
+          type: string
+        provider_id:
+          type: string
+          description: user_id del proveedor.
+        status:
+          $ref: '#/components/schemas/RentalStatus'
+        requested_at:
+          description: Fecha y hora en que el proveedor hizo la solicitud.
+          type: string
+          format: date-time
+        provider_comment:
+          description: Mensaje opcional del proveedor al solicitar el alquiler (como máximo 500 caracteres); nulo si no dejó ninguno.
+          type: string
+          nullable: true
+          maxLength: 500
+        resolved_at:
+          description: Fecha y hora en que el administrador resolvió la solicitud; nulo si sigue pendiente.
+          type: string
+          format: date-time
+          nullable: true
+        comment:
+          description: Comentario opcional del administrador al resolver.
+          type: string
+          nullable: true
+        resolved_by:
+          type: string
+          nullable: true
+          description: user_id del administrador que resolvió la solicitud (C1); nulo si sigue pendiente. Sale del contexto de seguridad, nunca del cuerpo de la petición (RN-C8-02).
+    RentalDetail:
+      allOf:
+      - $ref: '#/components/schemas/Rental'
+      - type: object
+        properties:
+          space:
+            $ref: '#/components/schemas/Space'
+      description: Solicitud con los datos del espacio incluidos.
+    Resolution:
+      type: object
+      required:
+      - approve
+      properties:
+        approve:
+          type: boolean
+          description: true aprueba, false rechaza.
+          example: true
+        comment:
+          description: Comentario opcional del administrador al resolver (como máximo 500 caracteres).
+          type: string
+          nullable: true
+          maxLength: 500
+    DomainEventEnvelope:
+      type: object
+      description: Sobre común de todos los eventos de dominio (memoria, sección 6.4). El campo `type` determina qué esquema tiene `data`. El productor lo escribe en su outbox en la misma transacción que el cambio (ADR-13) y el publicador lo entrega al menos una vez (6.5). C4 aplica un cambio de `event_refs` solo si `aggregate_version` es mayor que la versión guardada para ese evento (ADR-17).
+      required:
+      - event_uuid
+      - type
+      - version
+      - occurred_at
+      - source
+      - aggregate_id
+      - aggregate_version
+      - data
+      properties:
+        event_uuid:
+          type: string
+          format: uuid
+          description: Identificador único del evento, para la idempotencia.
+        type:
+          type: string
+          description: Tipo de evento (catálogo EV-01..EV-19 de la memoria, 6.4).
+        version:
+          type: integer
+          format: int32
+          minimum: 1
+          description: Versión del contrato del evento (no confundir con `aggregate_version`).
+          example: 1
+        occurred_at:
+          type: string
+          format: date-time
+          description: 'Instante en que ocurrió el hecho (UTC). Es solo informativo: no se usa para ordenar los cambios (ADR-17).'
+        source:
+          type: string
+          enum:
+          - C1
+          - C2
+          - C3
+          - C4
+          - C5
+          - C6
+          description: Componente productor.
+        aggregate_id:
+          type: string
+          description: Documento que cambió (p. ej. `event_belgium`, `slot_0001`, `tk_8f2a91`).
+          example: event_belgium
+        aggregate_version:
+          type: integer
+          format: int32
+          minimum: 1
+          description: Versión del agregado tras el cambio. El productor la incrementa en la misma transacción (P8); las réplicas aplican el cambio solo si es mayor que la versión guardada (ADR-17).
+          example: 1
+        data:
+          type: object
+          description: Contenido específico del tipo de evento.
+    EventoPublicadoData:
+      type: object
+      description: Contenido de EV-03 EventoPublicado.
+      required:
+      - event_id
+      - name
+      - date
+      - location
+      - status
+      properties:
+        event_id:
+          type: string
+          description: Identificador del evento. Pertenece a C2 (Escaleta) y aquí se usa solo como referencia.
+        name:
+          type: string
+          description: Nombre del evento.
+        date:
+          type: string
+          format: date
+          description: Fecha de inicio del evento.
+        end_date:
+          type: string
+          format: date
+          nullable: true
+          description: Fecha de fin del evento.
+        location:
+          type: string
+          description: Lugar de celebración.
+        status:
+          type: string
+          enum:
+          - draft
+          - published
+          - finished
+          description: Estado del evento tras el cambio.
+    EventoPublicadoEvent:
+      description: EV-03 EventoPublicado, publicado por C2.
+      allOf:
+      - $ref: '#/components/schemas/DomainEventEnvelope'
+      - type: object
+        properties:
+          type:
+            type: string
+            enum:
+            - EventoPublicado
+          source:
+            type: string
+            enum:
+            - C2
+          data:
+            $ref: '#/components/schemas/EventoPublicadoData'
+    EventoModificadoData:
+      type: object
+      description: Contenido de EV-15 EventoModificado.
+      required:
+      - event_id
+      - name
+      - date
+      - location
+      - status
+      properties:
+        event_id:
+          type: string
+          description: Identificador del evento. Pertenece a C2 (Escaleta) y aquí se usa solo como referencia.
+        name:
+          type: string
+          description: Nombre del evento.
+        date:
+          type: string
+          format: date
+          description: Fecha de inicio del evento.
+        end_date:
+          type: string
+          format: date
+          nullable: true
+          description: Fecha de fin del evento.
+        location:
+          type: string
+          description: Lugar de celebración.
+        status:
+          type: string
+          enum:
+          - draft
+          - published
+          - finished
+          description: Estado del evento tras el cambio.
+    EventoModificadoEvent:
+      description: EV-15 EventoModificado, publicado por C2.
+      allOf:
+      - $ref: '#/components/schemas/DomainEventEnvelope'
+      - type: object
+        properties:
+          type:
+            type: string
+            enum:
+            - EventoModificado
+          source:
+            type: string
+            enum:
+            - C2
+          data:
+            $ref: '#/components/schemas/EventoModificadoData'
+    DomainEvent:
+      description: Evento de dominio recibido. Se elige el esquema según el valor de `type`.
+      oneOf:
+      - $ref: '#/components/schemas/EventoCreadoEvent'
+      - $ref: '#/components/schemas/EventoPublicadoEvent'
+      - $ref: '#/components/schemas/EventoModificadoEvent'
+      discriminator:
+        propertyName: type
+        mapping:
+          EventoCreado: '#/components/schemas/EventoCreadoEvent'
+          EventoPublicado: '#/components/schemas/EventoPublicadoEvent'
+          EventoModificado: '#/components/schemas/EventoModificadoEvent'
+    EventoCreadoData:
+      type: object
+      description: Contenido de EV-17 EventoCreado.
+      required:
+      - event_id
+      - name
+      - date
+      - status
+      properties:
+        event_id:
+          type: string
+          description: Identificador del evento. Pertenece a C2 (Escaleta) y aquí se usa solo como referencia.
+        name:
+          type: string
+          description: Nombre del evento.
+        date:
+          type: string
+          format: date
+          description: Fecha de inicio del evento.
+        end_date:
+          type: string
+          format: date
+          nullable: true
+          description: Fecha de fin del evento.
+        status:
+          type: string
+          enum:
+          - draft
+          description: 'Siempre `draft`: el evento acaba de crearse (ADR-16).'
+    EventoCreadoEvent:
+      description: EV-17 EventoCreado, publicado por C2.
+      allOf:
+      - $ref: '#/components/schemas/DomainEventEnvelope'
+      - type: object
+        properties:
+          type:
+            type: string
+            enum:
+            - EventoCreado
+          source:
+            type: string
+            enum:
+            - C2
+          data:
+            $ref: '#/components/schemas/EventoCreadoData'

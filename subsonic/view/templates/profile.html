@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% block title %}Mi perfil — Subsonic{% endblock %}
+{% block content %}
+{% set user = data.user %}
+<section class="hero"><div class="eyebrow">Cuenta</div><h1>Mi perfil</h1></section>
+<div class="row justify-content-center">
+    <div class="col-md-7">
+        <div class="panel">
+            <div class="mb-3">
+                <label class="form-label text-muted-2" for="name">Nombre</label>
+                <input id="name" name="name" autocomplete="name" class="form-control" value="{{ user.name or '' }}">
+            </div>
+            <div class="mb-3">
+                <label class="form-label text-muted-2" for="email">Email</label>
+                <input id="email" name="email" type="email" autocomplete="email" class="form-control" value="{{ user.email or '' }}">
+            </div>
+            <div class="mb-3">
+                <label class="form-label text-muted-2" for="address">Dirección</label>
+                <input id="address" name="address" autocomplete="street-address" class="form-control" value="{{ user.address or '' }}">
+            </div>
+
+            {% if user.role == 'provider' %}
+            <hr class="border-secondary">
+            <div class="eyebrow mb-2">Datos de proveedor</div>
+            <div class="mb-3">
+                <label class="form-label text-muted-2" for="service_type">Tipo de servicio</label>
+                <select id="service_type" name="service_type" class="form-select">
+                    {% set st = user.service_type or '' %}
+                    <option value="comida" {{ 'selected' if st=='comida' }}>Comida</option>
+                    <option value="bebida" {{ 'selected' if st=='bebida' }}>Bebida</option>
+                    <option value="merchandising" {{ 'selected' if st=='merchandising' }}>Merchandising</option>
+                    <option value="entretenimiento" {{ 'selected' if st=='entretenimiento' }}>Entretenimiento</option>
+                </select>
+            </div>
+            <div class="mb-3">
+                <label class="form-label text-muted-2" for="service_description">Descripción del servicio</label>
+                <textarea id="service_description" name="service_description" class="form-control" rows="3">{{ user.service_description or '' }}</textarea>
+            </div>
+            {% endif %}
+
+            <button class="btn btn-neon w-100" onclick="saveProfile()">Guardar cambios</button>
+            <p id="msg" class="mt-3 mb-0 text-muted-2"></p>
+        </div>
+    </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+    function saveProfile(){
+        const payload = {
+            name: document.getElementById("name").value,
+            email: document.getElementById("email").value,
+            address: document.getElementById("address").value
+        };
+        const st = document.getElementById("service_type");
+        const sd = document.getElementById("service_description");
+        if(st){ payload.service_type = st.value; }
+        if(sd){ payload.service_description = sd.value; }
+
+        postJSON("/profile/update", payload).then(d => {
+            document.getElementById("msg").textContent =
+                d.success ? "Cambios guardados." : "No se pudieron guardar los cambios.";
+        });
+    }
+</script>
+{% endblock %}

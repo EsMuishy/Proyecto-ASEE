@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}Proveedores — Subsonic{% endblock %}
+
+{% block content %}
+<section class="shop-hero fade-up">
+    <div class="eyebrow">Servicios del festival</div>
+    <h1>Proveedores</h1>
+    <p>Conoce los food trucks, puestos de merchandising y servicios que estarán en Subsonic.</p>
+</section>
+
+<div class="row g-4 mt-2">
+    {% for p in data.providers %}
+    <div class="col-md-6 col-lg-4">
+        <div class="panel fade-up h-100">
+            <span class="chip mb-2">{{ p.service_type }}</span>
+            <h5>{{ p.name }}</h5>
+            <p class="text-muted-2">{{ p.service_description }}</p>
+        </div>
+    </div>
+    {% else %}
+    <p class="text-muted-2">Todavía no hay proveedores anunciados.</p>
+    {% endfor %}
+</div>
+{% endblock %}

@@ -1,0 +1,1638 @@
+openapi: 3.0.3
+info:
+  contact:
+    name: Grupo Subsonic — ASEE 2026/27 (UEx)
+  description: |-
+    Gestiona los **abonos** (tipos de entrada de cada evento: Full Madness, VIP Comfort, Day Pass…),
+    la **compra de entradas** y su ciclo de vida: `active` → `cancellation_requested` →
+    `cancelled` (o de vuelta a `active` si el administrador rechaza), memoria 4.9.
+
+    **Sin dependencias síncronas (ADR-14):** C5 no llama a ningún componente. Conoce los eventos por su
+    réplica local `event_refs` (`event_id`, `name`, `date`, `end_date`, `status`, `version`), que mantiene
+    con EV-17, EV-03 y EV-15 de C2 en `POST /domain-events`, y con ella aplica la RN-C5-06 y copia
+    `event_name` y `event_date` en la entrada (RN-C5-07). La interacción I-07 está retirada. El rol del
+    comprador llega en el contexto de seguridad de C8 (ADR-11), sin consultar a C1.
+
+    **Cupo fragmentado (ADR-18):** el cupo de cada abono se reparte en N fragmentos (20 por defecto) con
+    sub-cupo propio. Cada compra elige al azar un fragmento con plazas y ejecuta una transacción sobre
+    ese único documento (RN-C5-05), de modo que nunca se vende por encima del cupo (QAS-01).
+
+    **Componente:** C5 de la arquitectura de Subsonic Festival (ver memoria de la Práctica 1, sección 4.5).
+
+    **Eventos de dominio que publica:** EV-10 EntradaVendida, EV-11 CancelacionSolicitada, EV-12 EntradaCancelada, EV-19 AbonoActualizado. Se escriben en `outbox_c5` en la misma transacción que el cambio (ADR-13).
+
+    **Eventos de dominio que consume** (en `POST /domain-events`): EV-17 EventoCreado, EV-03 EventoPublicado y EV-15 EventoModificado, de C2.
+
+    **Convenciones:** JSON en UTF-8; fechas `YYYY-MM-DD` y fecha-hora ISO 8601; importes en euros; errores con el esquema `Error`. Las operaciones sin candado son públicas; `x-roles` indica los roles permitidos.
+  license:
+    name: Uso académico
+  title: Subsonic · C5 Venta de entradas
+  version: 1.2.0
+  x-component: C5
+  x-domain-events-published:
+  - EV-10 EntradaVendida
+  - EV-11 CancelacionSolicitada
+  - EV-12 EntradaCancelada
+  - EV-19 AbonoActualizado
+  x-domain-events-consumed:
+  - EV-17 EventoCreado
+  - EV-03 EventoPublicado
+  - EV-15 EventoModificado
+servers:
+- description: Microservicio en desarrollo local
+  url: http://localhost:8005/api/v1
+- description: A través del API Gateway (C8) en un despliegue de microservicios
+  url: http://localhost:8000/api/v1/c5
+security:
+- bearerAuth: []
+tags:
+- description: Tipos de entrada de cada evento.
+  name: Abonos
+- description: Compra y consulta de entradas.
+  name: Entradas
+- description: Solicitud y resolución de cancelaciones.
+  name: Cancelaciones
+- description: "Operaciones entre componentes, no expuestas a través del gateway."
+  name: Interno
+paths:
+  /events/{event_id}/passes:
+    get:
+      description: "Devuelve los abonos de un evento con las entradas que quedan de\
+        \ cada uno (suma de `quota − sold` de sus fragmentos). **Autenticación opcional:**\
+        \ sin contexto o con rol `client` o `provider` solo se devuelven abonos de\
+        \ eventos `published` o `finished` según `event_refs` (RN-C2-05); el rol `admin`\
+        \ ve también los que prepara en borrador. Si el evento no existe, no es visible\
+        \ o no tiene abonos devuelve una lista vacía, por eso no hay 404: los eventos\
+        \ pertenecen a C2. Si se envía un contexto de seguridad no válido responde\
+        \ 401 en lugar de tratar la petición como anónima. No requiere comunicació\
+        n con otros componentes."
+      operationId: listEventPasses
+      parameters:
+      - description: Evento (C2).
+        example: event_belgium
+        explode: false
+        in: path
+        name: event_id
+        required: true
+        schema:
+          type: string
+        style: simple
+      responses:
+        "200":
+          content:
+            application/json:
+              example:
+              - pass_id: pass_full
+                event_id: event_belgium
+                name: Full Madness
+                price: 299.0
+                services:
+                - Acceso 3 días
+                - Camping
+                description: Acceso completo al festival.
+                quota: 5000
+                available: 4213
+              schema:
+                items:
+                  $ref: '#/components/schemas/Pass'
+                type: array
+          description: Abonos a la venta.
+        "401":
+          content:
+            application/json:
+              example:
+                success: false
+                code: UNAUTHENTICATED
+                error: Se requiere un token de autenticación válido.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Falta la autenticación o el token no es válido.
+      security:
+      - {}
+      - bearerAuth: []
+      summary: Abonos de un evento
+      tags:
+      - Abonos
+  /passes:
+    post:
+      description: |-
+        Crea un abono para un evento, con su precio y su cupo, y reparte el cupo en N fragmentos (20 por defecto) con `sold: 0` (ADR-18). Se admiten eventos `draft` o `published` según la réplica `event_refs`, para preparar la venta antes de publicar el evento (ADR-16); nunca `finished`. Publica EV-19 AbonoActualizado para que C7 conozca el cupo total del evento. No requiere comunicación con otros componentes (I-07 retirada, ADR-14).
+
+        **Roles permitidos:** admin.
+      operationId: createPass
+      requestBody:
+        content:
+          application/json:
+            example:
+              event_id: event_belgium
+              name: Full Madness
+              price: 299.0
+              services:
+              - Acceso 3 días
+              quota: 5000
+            schema:
+              $ref: '#/components/schemas/PassCreate'
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              example:
+                pass_id: pass_full
+                event_id: event_belgium
+                name: Full Madness
+                price: 299.0
+                services:
+                - Acceso 3 días
+                - Camping
+                description: Acceso completo al festival.
+                quota: 5000
+                available: 4213
+              schema:
+                $ref: '#/components/schemas/Pass'
+          description: Abono creado.
+        "400":
+          content:
+            application/json:
+              example:
+                success: false
+                code: VALIDATION_ERROR
+                error: El campo 'quantity' debe ser un entero mayor o igual que 1.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Petición mal formada o con datos no válidos.
+        "401":
+          content:
+            application/json:
+              example:
+                success: false
+                code: UNAUTHENTICATED
+                error: Se requiere un token de autenticación válido.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Falta la autenticación o el token no es válido.
+        "403":
+          content:
+            application/json:
+              example:
+                success: false
+                code: FORBIDDEN
+                error: Esta operación requiere el rol 'admin'.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: "Autenticado, pero el rol no permite esta operación."
+        "409":
+          content:
+            application/json:
+              examples:
+                finalizado:
+                  summary: Evento finalizado
+                  value:
+                    success: false
+                    code: CONFLICT
+                    error: El evento ha finalizado.
+                desconocido:
+                  summary: Evento aún no replicado
+                  value:
+                    success: false
+                    code: CONFLICT
+                    error: El evento todavía no está disponible en este componente.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: "El evento ha finalizado, o todavía no está en la réplica `event_refs`\
+            \ (consistencia eventual; se puede reintentar en unos segundos)."
+      summary: Crear un abono
+      tags:
+      - Abonos
+      x-roles:
+      - admin
+  /passes/{pass_id}:
+    get:
+      description: Devuelve un abono a partir de su identificador. No requiere comunicación
+        con otros componentes.
+      operationId: getPass
+      parameters:
+      - description: Identificador del abono.
+        example: pass_full
+        explode: false
+        in: path
+        name: pass_id
+        required: true
+        schema:
+          type: string
+        style: simple
+      responses:
+        "200":
+          content:
+            application/json:
+              example:
+                pass_id: pass_full
+                event_id: event_belgium
+                name: Full Madness
+                price: 299.0
+                services:
+                - Acceso 3 días
+                - Camping
+                description: Acceso completo al festival.
+                quota: 5000
+                available: 4213
+              schema:
+                $ref: '#/components/schemas/Pass'
+          description: Abono.
+        "404":
+          content:
+            application/json:
+              example:
+                success: false
+                code: NOT_FOUND
+                error: No existe ningún recurso con ese identificador.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: El recurso solicitado no existe.
+      security: []
+      summary: Obtener un abono
+      tags:
+      - Abonos
+    patch:
+      description: |-
+        Cambiar el precio no afecta a las entradas ya vendidas (RN-C5-02). Si cambia `quota`, el nuevo cupo se reparte entre los fragmentos sin dejar ninguno con un sub-cupo menor que su `sold`, en una transacción. Para dejar de vender un abono basta con fijar `quota` igual a las entradas vendidas. Publica EV-19 AbonoActualizado. No requiere comunicación con otros componentes.
+
+        **Roles permitidos:** admin.
+      operationId: updatePass
+      parameters:
+      - description: Identificador del abono.
+        example: pass_full
+        explode: false
+        in: path
+        name: pass_id
+        required: true
+        schema:
+          type: string
+        style: simple
+      requestBody:
+        content:
+          application/json:
+            example:
+              price: 189.0
+              quota: 5000
+            schema:
+              $ref: '#/components/schemas/PassUpdate'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Pass'
+          description: Abono actualizado.
+        "400":
+          content:
+            application/json:
+              example:
+                success: false
+                code: VALIDATION_ERROR
+                error: El campo 'quantity' debe ser un entero mayor o igual que 1.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Petición mal formada o con datos no válidos.
+        "401":
+          content:
+            application/json:
+              example:
+                success: false
+                code: UNAUTHENTICATED
+                error: Se requiere un token de autenticación válido.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Falta la autenticación o el token no es válido.
+        "403":
+          content:
+            application/json:
+              example:
+                success: false
+                code: FORBIDDEN
+                error: Esta operación requiere el rol 'admin'.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: "Autenticado, pero el rol no permite esta operación."
+        "404":
+          content:
+            application/json:
+              example:
+                success: false
+                code: NOT_FOUND
+                error: No existe ningún recurso con ese identificador.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: El recurso solicitado no existe.
+        "409":
+          content:
+            application/json:
+              example:
+                success: false
+                code: CONFLICT
+                error: La nueva quota es menor que las entradas vendidas.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: "La nueva `quota` es menor que las entradas vendidas, o el\
+            \ evento ha finalizado."
+      summary: Modificar un abono
+      tags:
+      - Abonos
+      x-roles:
+      - admin
+  /tickets:
+    post:
+      description: |-
+        C8 la invoca en la interacción I-09. Solo clientes (RN-C5-01), según el rol del contexto de seguridad (ADR-11).
+
+        1. Comprueba con la réplica local `event_refs` que el evento del abono está `published` y no ha empezado (RN-C5-06). Si la réplica todavía no tiene el evento responde 409 (consistencia eventual aceptada, ADR-14).
+        2. Elige al azar un fragmento con plazas y, en **una transacción sobre ese fragmento**, lee su `sold`, comprueba `sold < quota`, lo incrementa, crea la entrada (con `shard_id`, precio fijado según RN-C5-02 y copias `event_name` y `event_date` de `event_refs`, RN-C5-07) y escribe EV-10 en el outbox. Si el fragmento se llena entre medias prueba otro; si no queda ninguno con plazas responde 409 (RN-C5-05, ADR-18).
+
+        No requiere comunicación con otros componentes: la venta no depende de C2 ni de C7 (RNF-02, QAS-02).
+
+        **Roles permitidos:** client.
+      operationId: buyTicket
+      requestBody:
+        content:
+          application/json:
+            example:
+              pass_id: pass_full
+            schema:
+              $ref: '#/components/schemas/TicketPurchase'
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              example:
+                ticket_id: tk_8f2a91
+                user_id: u_7Hq2LmX9
+                event_id: event_belgium
+                pass_id: pass_full
+                event_name: Subsonic Belgium
+                pass_name: Full Madness
+                event_date: 2026-07-24
+                price: 299.0
+                purchase_date: 2026-09-01T18:30:00Z
+                status: active
+                qr_code: SUBS-TK-8F2A91
+              schema:
+                $ref: '#/components/schemas/Ticket'
+          description: Entrada comprada.
+          headers:
+            Location:
+              description: URL de la nueva entrada.
+              explode: false
+              schema:
+                type: string
+              style: simple
+        "400":
+          content:
+            application/json:
+              example:
+                success: false
+                code: VALIDATION_ERROR
+                error: El campo 'quantity' debe ser un entero mayor o igual que 1.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Petición mal formada o con datos no válidos.
+        "401":
+          content:
+            application/json:
+              example:
+                success: false
+                code: UNAUTHENTICATED
+                error: Se requiere un token de autenticación válido.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Falta la autenticación o el token no es válido.
+        "403":
+          content:
+            application/json:
+              example:
+                success: false
+                code: FORBIDDEN
+                error: Esta operación requiere el rol 'admin'.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: "Autenticado, pero el rol no permite esta operación."
+        "404":
+          content:
+            application/json:
+              example:
+                success: false
+                code: NOT_FOUND
+                error: El abono no existe.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: El abono no existe.
+        "409":
+          content:
+            application/json:
+              examples:
+                agotado:
+                  summary: Abono agotado
+                  value:
+                    success: false
+                    code: CONFLICT
+                    error: Abono agotado.
+                noALaVenta:
+                  summary: Evento no a la venta
+                  value:
+                    success: false
+                    code: CONFLICT
+                    error: El evento no está publicado o ya ha empezado.
+                noReplicado:
+                  summary: Evento aún no replicado
+                  value:
+                    success: false
+                    code: CONFLICT
+                    error: El evento todavía no está a la venta.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: "Abono agotado (RN-C5-05), el evento no está publicado o ya\
+            \ ha empezado (RN-C5-06), o el evento todavía no está en la réplica `event_refs`\
+            \ (ADR-14)."
+      summary: Comprar una entrada
+      tags:
+      - Entradas
+      x-roles:
+      - client
+  /tickets/me:
+    get:
+      description: |-
+        Devuelve las entradas del cliente autenticado. No requiere comunicación con otros componentes.
+
+        **Roles permitidos:** client.
+      operationId: listMyTickets
+      parameters:
+      - description: Filtra por estado.
+        explode: true
+        in: query
+        name: status
+        required: false
+        schema:
+          $ref: '#/components/schemas/TicketStatus'
+        style: form
+      responses:
+        "200":
+          content:
+            application/json:
+              example:
+              - ticket_id: tk_8f2a91
+                user_id: u_7Hq2LmX9
+                event_id: event_belgium
+                pass_id: pass_full
+                event_name: Subsonic Belgium
+                pass_name: Full Madness
+                event_date: 2026-07-24
+                price: 299.0
+                purchase_date: 2026-09-01T18:30:00Z
+                status: active
+                qr_code: SUBS-TK-8F2A91
+              schema:
+                items:
+                  $ref: '#/components/schemas/Ticket'
+                type: array
+          description: Entradas del usuario autenticado.
+        "401":
+          content:
+            application/json:
+              example:
+                success: false
+                code: UNAUTHENTICATED
+                error: Se requiere un token de autenticación válido.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Falta la autenticación o el token no es válido.
+        "403":
+          content:
+            application/json:
+              example:
+                success: false
+                code: FORBIDDEN
+                error: Esta operación requiere el rol 'admin'.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: "Autenticado, pero el rol no permite esta operación."
+      summary: Mis entradas
+      tags:
+      - Entradas
+      x-roles:
+      - client
+  /tickets/{ticket_id}:
+    get:
+      description: |-
+        Solo el propietario o un administrador. No requiere comunicación con otros componentes.
+
+        **Roles permitidos:** client, admin.
+      operationId: getTicket
+      parameters:
+      - description: Identificador de la entrada.
+        example: tk_8f2a91
+        explode: false
+        in: path
+        name: ticket_id
+        required: true
+        schema:
+          type: string
+        style: simple
+      responses:
+        "200":
+          content:
+            application/json:
+              example:
+                ticket_id: tk_8f2a91
+                user_id: u_7Hq2LmX9
+                event_id: event_belgium
+                pass_id: pass_full
+                event_name: Subsonic Belgium
+                pass_name: Full Madness
+                event_date: 2026-07-24
+                price: 299.0
+                purchase_date: 2026-09-01T18:30:00Z
+                status: active
+                qr_code: SUBS-TK-8F2A91
+              schema:
+                $ref: '#/components/schemas/Ticket'
+          description: Entrada.
+        "401":
+          content:
+            application/json:
+              example:
+                success: false
+                code: UNAUTHENTICATED
+                error: Se requiere un token de autenticación válido.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Falta la autenticación o el token no es válido.
+        "403":
+          content:
+            application/json:
+              example:
+                success: false
+                code: FORBIDDEN
+                error: Esta operación requiere el rol 'admin'.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: "Autenticado, pero el rol no permite esta operación."
+        "404":
+          content:
+            application/json:
+              example:
+                success: false
+                code: NOT_FOUND
+                error: No existe ningún recurso con ese identificador.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: El recurso solicitado no existe.
+      summary: Obtener una entrada
+      tags:
+      - Entradas
+      x-roles:
+      - client
+      - admin
+  /tickets/{ticket_id}/qr:
+    get:
+      description: |-
+        Devuelve el código QR de una entrada activa para el control de acceso. No requiere comunicación con otros componentes.
+
+        **Roles permitidos:** client.
+      operationId: getTicketQr
+      parameters:
+      - description: Identificador de la entrada.
+        example: tk_8f2a91
+        explode: false
+        in: path
+        name: ticket_id
+        required: true
+        schema:
+          type: string
+        style: simple
+      responses:
+        "200":
+          content:
+            image/png:
+              schema:
+                format: binary
+                type: string
+          description: Imagen PNG del código QR.
+        "401":
+          content:
+            application/json:
+              example:
+                success: false
+                code: UNAUTHENTICATED
+                error: Se requiere un token de autenticación válido.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Falta la autenticación o el token no es válido.
+        "403":
+          content:
+            application/json:
+              example:
+                success: false
+                code: FORBIDDEN
+                error: Esta operación requiere el rol 'admin'.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: "Autenticado, pero el rol no permite esta operación."
+        "404":
+          content:
+            application/json:
+              example:
+                success: false
+                code: NOT_FOUND
+                error: No existe ningún recurso con ese identificador.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: El recurso solicitado no existe.
+        "409":
+          content:
+            application/json:
+              example:
+                success: false
+                code: CONFLICT
+                error: La entrada está cancelada.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: La entrada está cancelada.
+      summary: Código QR de la entrada
+      tags:
+      - Entradas
+      x-roles:
+      - client
+  /tickets/{ticket_id}/cancellation:
+    post:
+      description: |-
+        Solo el propietario, solo si la entrada está `active` y solo antes de la fecha de inicio del evento (RN-C5-03), que se compara con la copia `event_date` guardada en la entrada al comprarla, sin consultar a C2. Publica EV-11 (outbox). No requiere comunicación con otros componentes.
+
+        **Roles permitidos:** client.
+      operationId: requestCancellation
+      parameters:
+      - description: Identificador de la entrada.
+        example: tk_8f2a91
+        explode: false
+        in: path
+        name: ticket_id
+        required: true
+        schema:
+          type: string
+        style: simple
+      requestBody:
+        content:
+          application/json:
+            example:
+              reason: No puedo asistir.
+            schema:
+              $ref: '#/components/schemas/requestCancellation_request'
+        required: false
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Ticket'
+          description: Cancelación solicitada.
+        "400":
+          content:
+            application/json:
+              example:
+                success: false
+                code: VALIDATION_ERROR
+                error: El campo 'quantity' debe ser un entero mayor o igual que 1.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Petición mal formada o con datos no válidos.
+        "401":
+          content:
+            application/json:
+              example:
+                success: false
+                code: UNAUTHENTICATED
+                error: Se requiere un token de autenticación válido.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Falta la autenticación o el token no es válido.
+        "403":
+          content:
+            application/json:
+              example:
+                success: false
+                code: FORBIDDEN
+                error: Esta operación requiere el rol 'admin'.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: "Autenticado, pero el rol no permite esta operación."
+        "404":
+          content:
+            application/json:
+              example:
+                success: false
+                code: NOT_FOUND
+                error: No existe ningún recurso con ese identificador.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: El recurso solicitado no existe.
+        "409":
+          content:
+            application/json:
+              example:
+                success: false
+                code: CONFLICT
+                error: La entrada no está activa.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: La entrada no está activa o el evento ya ha empezado (RN-C5-03).
+      summary: Solicitar la cancelación
+      tags:
+      - Cancelaciones
+      x-roles:
+      - client
+  /cancellations:
+    get:
+      description: |-
+        Devuelve las entradas con la cancelación solicitada y pendiente de resolver. No requiere comunicación con otros componentes.
+
+        **Roles permitidos:** admin.
+      operationId: listPendingCancellations
+      parameters:
+      - description: Evento.
+        explode: true
+        in: query
+        name: event_id
+        required: false
+        schema:
+          type: string
+        style: form
+      - description: Número máximo de resultados.
+        explode: true
+        in: query
+        name: limit
+        required: false
+        schema:
+          default: 50
+          maximum: 100
+          minimum: 1
+          type: integer
+        style: form
+      - description: Número de resultados a saltar (paginación).
+        explode: true
+        in: query
+        name: offset
+        required: false
+        schema:
+          default: 0
+          minimum: 0
+          type: integer
+        style: form
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/Ticket'
+                type: array
+          description: Entradas con cancelación solicitada.
+        "401":
+          content:
+            application/json:
+              example:
+                success: false
+                code: UNAUTHENTICATED
+                error: Se requiere un token de autenticación válido.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Falta la autenticación o el token no es válido.
+        "403":
+          content:
+            application/json:
+              example:
+                success: false
+                code: FORBIDDEN
+                error: Esta operación requiere el rol 'admin'.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: "Autenticado, pero el rol no permite esta operación."
+      summary: Cancelaciones pendientes
+      tags:
+      - Cancelaciones
+      x-roles:
+      - admin
+  /tickets/{ticket_id}/cancellation/resolution:
+    post:
+      description: |-
+        Solo entradas en `cancellation_requested`. Aprobar: la entrada pasa a `cancelled` y el `sold` del fragmento en el que se contó la venta (`shard_id`) se decrementa en la misma transacción, junto con EV-12 en el outbox. Rechazar: vuelve a `active` (RN-C5-04). No requiere comunicación con otros componentes.
+
+        **Roles permitidos:** admin.
+      operationId: resolveCancellation
+      parameters:
+      - description: Identificador de la entrada.
+        example: tk_8f2a91
+        explode: false
+        in: path
+        name: ticket_id
+        required: true
+        schema:
+          type: string
+        style: simple
+      requestBody:
+        content:
+          application/json:
+            example:
+              approve: true
+            schema:
+              $ref: '#/components/schemas/Resolution'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Ticket'
+          description: Cancelación resuelta.
+        "400":
+          content:
+            application/json:
+              example:
+                success: false
+                code: VALIDATION_ERROR
+                error: El campo 'quantity' debe ser un entero mayor o igual que 1.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Petición mal formada o con datos no válidos.
+        "401":
+          content:
+            application/json:
+              example:
+                success: false
+                code: UNAUTHENTICATED
+                error: Se requiere un token de autenticación válido.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Falta la autenticación o el token no es válido.
+        "403":
+          content:
+            application/json:
+              example:
+                success: false
+                code: FORBIDDEN
+                error: Esta operación requiere el rol 'admin'.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: "Autenticado, pero el rol no permite esta operación."
+        "404":
+          content:
+            application/json:
+              example:
+                success: false
+                code: NOT_FOUND
+                error: No existe ningún recurso con ese identificador.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: El recurso solicitado no existe.
+        "409":
+          content:
+            application/json:
+              example:
+                success: false
+                code: CONFLICT
+                error: La entrada no tiene una cancelación pendiente.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: La entrada no tiene una cancelación pendiente.
+      summary: Resolver una cancelación
+      tags:
+      - Cancelaciones
+      x-roles:
+      - admin
+  /domain-events:
+    post:
+      description: |-
+        Recibe EV-17 EventoCreado, EV-03 EventoPublicado y EV-15 EventoModificado de C2 y mantiene la réplica `event_refs` (ADR-14), con la misma estructura que la de C4. EV-17 da de alta el borrador para poder preparar abonos (ADR-16). Un cambio solo se aplica si su `aggregate_version` es mayor que la versión guardada; si no, se descarta y se responde igualmente 204 (ADR-17). Un cambio posterior de la fecha del evento **no** modifica la copia `event_date` de las entradas ya vendidas, que es histórica (memoria 5.4).
+
+        El sobre es el común de la memoria (6.4) y `type` determina el esquema de `data` (discriminador). Es una comunicación asíncrona por eventos: no hace llamadas síncronas a otros componentes.
+
+        **Uso interno:** solo acepta mensajes del publicador o del broker (memoria 7.2); no expuesto al cliente final a través del gateway.
+      operationId: ingestDomainEvent
+      requestBody:
+        content:
+          application/json:
+            example:
+              event_uuid: 4f2e1d0c-9b8a-4765-a432-10fedcba9876
+              type: EventoPublicado
+              version: 1
+              occurred_at: 2026-03-01T09:00:00Z
+              source: C2
+              aggregate_id: event_belgium
+              aggregate_version: 2
+              data:
+                event_id: event_belgium
+                name: Subsonic Belgium
+                date: 2026-07-24
+                end_date: 2026-07-26
+                location: "Boom, Bélgica"
+                status: published
+            schema:
+              $ref: '#/components/schemas/DomainEvent'
+        required: true
+      responses:
+        "204":
+          description: "Evento aceptado (memoria, Anexo B). También se responde 204\
+            \ si era un duplicado o una versión ya aplicada: la operación es idempotente\
+            \ y el publicador no debe reintentar."
+        "400":
+          content:
+            application/json:
+              example:
+                success: false
+                code: VALIDATION_ERROR
+                error: Tipo de evento no admitido por este componente.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: "El sobre no es válido, el tipo de evento no lo consume este\
+            \ componente o la versión del contrato no está soportada."
+        "401":
+          content:
+            application/json:
+              example:
+                success: false
+                code: UNAUTHENTICATED
+                error: Se requiere un token de autenticación válido.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Falta la autenticación o el token no es válido.
+      summary: Recibir un evento de dominio para la réplica local
+      tags:
+      - Interno
+      x-internal-subsonic: true
+components:
+  responses:
+    BadRequest:
+      content:
+        application/json:
+          example:
+            success: false
+            code: VALIDATION_ERROR
+            error: El campo 'quantity' debe ser un entero mayor o igual que 1.
+          schema:
+            $ref: '#/components/schemas/Error'
+      description: Petición mal formada o con datos no válidos.
+    Unauthorized:
+      content:
+        application/json:
+          example:
+            success: false
+            code: UNAUTHENTICATED
+            error: Se requiere un token de autenticación válido.
+          schema:
+            $ref: '#/components/schemas/Error'
+      description: Falta la autenticación o el token no es válido.
+    Forbidden:
+      content:
+        application/json:
+          example:
+            success: false
+            code: FORBIDDEN
+            error: Esta operación requiere el rol 'admin'.
+          schema:
+            $ref: '#/components/schemas/Error'
+      description: "Autenticado, pero el rol no permite esta operación."
+    NotFound:
+      content:
+        application/json:
+          example:
+            success: false
+            code: NOT_FOUND
+            error: No existe ningún recurso con ese identificador.
+          schema:
+            $ref: '#/components/schemas/Error'
+      description: El recurso solicitado no existe.
+  schemas:
+    Error:
+      description: Formato común de error de todos los componentes.
+      example:
+        code: NOT_FOUND
+        success: false
+        details:
+          key: ""
+        error: No existe el recurso.
+      properties:
+        success:
+          description: Siempre false en una respuesta de error.
+          example: false
+          title: success
+          type: boolean
+        code:
+          description: "Código de error estable, útil para el cliente."
+          example: NOT_FOUND
+          title: code
+          type: string
+        error:
+          description: Mensaje legible para una persona.
+          example: No existe el recurso.
+          title: error
+          type: string
+        details:
+          additionalProperties: true
+          description: Información adicional (p. ej. campos no válidos).
+          nullable: true
+          title: details
+          type: object
+      required:
+      - code
+      - error
+      - success
+      title: Error
+      type: object
+    TicketStatus:
+      description: Estado de la entrada.
+      enum:
+      - active
+      - cancellation_requested
+      - cancelled
+      example: active
+      title: TicketStatus
+      type: string
+    Pass:
+      example:
+        pass_id: pass_full
+        event_id: event_belgium
+        price: 299.0
+        quota: 1
+        name: Full Madness
+        available: 0
+        description: description
+        services:
+        - Acceso 3 días
+        - Acceso 3 días
+      properties:
+        pass_id:
+          description: "Identificador único del abono, asignado por este componente."
+          example: pass_full
+          title: pass_id
+          type: string
+        event_id:
+          description: Identificador del evento. Pertenece a C2 (Escaleta) y aquí
+            se usa solo como referencia.
+          example: event_belgium
+          title: event_id
+          type: string
+        name:
+          description: Nombre comercial del abono.
+          example: Full Madness
+          title: name
+          type: string
+        price:
+          description: Precio en euros.
+          example: 299.0
+          format: double
+          minimum: 0
+          title: price
+          type: number
+        services:
+          description: "Servicios que incluye el abono (acceso, zona VIP…)."
+          items:
+            example: Acceso 3 días
+            type: string
+          title: services
+          type: array
+        description:
+          description: Qué incluye el abono.
+          nullable: true
+          title: description
+          type: string
+        quota:
+          description: "Número máximo de entradas de este abono: suma de los sub-cupos\
+            \ de sus fragmentos (RN-C5-05, ADR-18). Siempre es un entero; no hay abonos\
+            \ sin límite."
+          format: int32
+          minimum: 1
+          title: quota
+          type: integer
+        available:
+          description: "Entradas que quedan: suma de `quota − sold` de todos los fragmentos."
+          format: int32
+          minimum: 0
+          title: available
+          type: integer
+      required:
+      - available
+      - event_id
+      - name
+      - pass_id
+      - price
+      - quota
+      title: Pass
+      type: object
+    PassCreate:
+      example:
+        event_id: event_id
+        price: 0.08008281904610115
+        quota: 5000
+        name: name
+        description: description
+        services:
+        - services
+        - services
+      properties:
+        event_id:
+          description: Identificador del evento. Pertenece a C2 (Escaleta) y aquí
+            se usa solo como referencia.
+          title: event_id
+          type: string
+        name:
+          description: Nombre comercial del abono.
+          minLength: 1
+          title: name
+          type: string
+        price:
+          description: Precio del abono en euros.
+          format: double
+          minimum: 0
+          title: price
+          type: number
+        services:
+          description: "Servicios que incluye el abono (acceso, zona VIP…)."
+          items:
+            type: string
+          title: services
+          type: array
+        description:
+          description: Qué incluye el abono.
+          title: description
+          type: string
+        quota:
+          description: "Número máximo de entradas de este abono: suma de los sub-cupos\
+            \ de sus fragmentos (RN-C5-05, ADR-18). Siempre es un entero; no hay abonos\
+            \ sin límite."
+          example: 5000
+          format: int32
+          minimum: 1
+          title: quota
+          type: integer
+      required:
+      - event_id
+      - name
+      - price
+      - quota
+      title: PassCreate
+      type: object
+    PassUpdate:
+      example:
+        price: 0.08008281904610115
+        quota: 1
+        name: name
+        description: description
+        services:
+        - services
+        - services
+      minProperties: 1
+      properties:
+        name:
+          description: Nombre comercial del abono.
+          title: name
+          type: string
+        price:
+          description: Precio del abono en euros.
+          format: double
+          minimum: 0
+          title: price
+          type: number
+        services:
+          description: "Servicios que incluye el abono (acceso, zona VIP…)."
+          items:
+            type: string
+          title: services
+          type: array
+        description:
+          description: Qué incluye el abono.
+          title: description
+          type: string
+        quota:
+          description: "Número máximo de entradas de este abono: suma de los sub-cupos\
+            \ de sus fragmentos (RN-C5-05, ADR-18). Siempre es un entero; no hay abonos\
+            \ sin límite."
+          format: int32
+          minimum: 1
+          title: quota
+          type: integer
+      title: PassUpdate
+      type: object
+    TicketPurchase:
+      example:
+        pass_id: pass_full
+      properties:
+        pass_id:
+          description: "Identificador único del abono, asignado por este componente."
+          example: pass_full
+          title: pass_id
+          type: string
+      required:
+      - pass_id
+      title: TicketPurchase
+      type: object
+    Ticket:
+      example:
+        event_id: event_id
+        pass_id: pass_id
+        pass_name: pass_name
+        user_id: user_id
+        price: 299.0
+        shard_id: "7"
+        event_date: 2026-07-24
+        event_name: event_name
+        qr_code: qr_code
+        ticket_id: tk_8f2a91
+        purchase_date: 2000-01-23T04:56:07.000+00:00
+        status: active
+      properties:
+        ticket_id:
+          description: "Identificador único de la entrada, asignado por este componente."
+          example: tk_8f2a91
+          title: ticket_id
+          type: string
+        user_id:
+          description: Comprador (C1).
+          title: user_id
+          type: string
+        event_id:
+          description: Identificador del evento. Pertenece a C2 (Escaleta) y aquí
+            se usa solo como referencia.
+          title: event_id
+          type: string
+        pass_id:
+          description: "Identificador único del abono, asignado por este componente."
+          title: pass_id
+          type: string
+        event_name:
+          description: Copia en el momento de la compra.
+          title: event_name
+          type: string
+        pass_name:
+          description: Copia en el momento de la compra.
+          title: pass_name
+          type: string
+        event_date:
+          description: "Copia de la fecha de inicio del evento en el momento de la\
+            \ compra (memoria, 5.4). Permite aplicar el plazo de cancelación (RN-C5-03)\
+            \ sin consultar a C2."
+          example: 2026-07-24
+          format: date
+          title: event_date
+          type: string
+        price:
+          description: Precio pagado (no cambia).
+          example: 299.0
+          format: double
+          minimum: 0
+          title: price
+          type: number
+        purchase_date:
+          description: Fecha y hora de la compra.
+          format: date-time
+          title: purchase_date
+          type: string
+        status:
+          $ref: '#/components/schemas/TicketStatus'
+        qr_code:
+          description: Código para el control de acceso.
+          nullable: true
+          title: qr_code
+          type: string
+        shard_id:
+          description: "Fragmento del cupo en el que se contó la venta; al aprobar\
+            \ una cancelación se devuelve la plaza a ese fragmento (RN-C5-04, ADR-18)."
+          example: "7"
+          nullable: true
+          readOnly: true
+          title: shard_id
+          type: string
+      required:
+      - event_date
+      - event_id
+      - pass_id
+      - price
+      - purchase_date
+      - status
+      - ticket_id
+      - user_id
+      title: Ticket
+      type: object
+    Resolution:
+      example:
+        approve: true
+        comment: comment
+      properties:
+        approve:
+          description: "true aprueba, false rechaza."
+          example: true
+          title: approve
+          type: boolean
+        comment:
+          description: Comentario opcional del administrador al resolver.
+          nullable: true
+          title: comment
+          type: string
+      required:
+      - approve
+      title: Resolution
+      type: object
+    DomainEventEnvelope:
+      description: "Sobre común de todos los eventos de dominio (memoria, sección\
+        \ 6.4). El campo `type` determina qué esquema tiene `data`. El productor lo\
+        \ escribe en su outbox en la misma transacción que el cambio (ADR-13) y el\
+        \ publicador lo entrega al menos una vez (6.5). C5 aplica un cambio de `event_refs`\
+        \ solo si `aggregate_version` es mayor que la versión guardada para ese evento\
+        \ (ADR-17)."
+      properties:
+        event_uuid:
+          description: "Identificador único del evento, para la idempotencia."
+          format: uuid
+          title: event_uuid
+          type: string
+        type:
+          description: "Tipo de evento (catálogo EV-01..EV-19 de la memoria, 6.4)."
+          title: type
+          type: string
+        version:
+          description: Versión del contrato del evento (no confundir con `aggregate_version`).
+          example: 1
+          format: int32
+          minimum: 1
+          title: version
+          type: integer
+        occurred_at:
+          description: "Instante en que ocurrió el hecho (UTC). Es solo informativo:\
+            \ no se usa para ordenar los cambios (ADR-17)."
+          format: date-time
+          title: occurred_at
+          type: string
+        source:
+          description: Componente productor.
+          enum:
+          - C1
+          - C2
+          - C3
+          - C4
+          - C5
+          - C6
+          title: source
+          type: string
+        aggregate_id:
+          description: "Documento que cambió (p. ej. `event_belgium`, `slot_0001`,\
+            \ `tk_8f2a91`)."
+          example: event_belgium
+          title: aggregate_id
+          type: string
+        aggregate_version:
+          description: Versión del agregado tras el cambio. El productor la incrementa
+            en la misma transacción (P8); las réplicas aplican el cambio solo si es
+            mayor que la versión guardada (ADR-17).
+          example: 1
+          format: int32
+          minimum: 1
+          title: aggregate_version
+          type: integer
+        data:
+          description: Contenido específico del tipo de evento.
+          title: data
+          type: object
+      required:
+      - aggregate_id
+      - aggregate_version
+      - data
+      - event_uuid
+      - occurred_at
+      - source
+      - type
+      - version
+      title: DomainEventEnvelope
+      type: object
+    EventoCreadoData:
+      description: Contenido de EV-17 EventoCreado.
+      example:
+        date: 2000-01-23
+        end_date: 2000-01-23
+        event_id: event_id
+        name: name
+        status: draft
+      properties:
+        event_id:
+          description: Identificador del evento. Pertenece a C2 (Escaleta) y aquí
+            se usa solo como referencia.
+          title: event_id
+          type: string
+        name:
+          description: Nombre del evento.
+          title: name
+          type: string
+        date:
+          description: Fecha de inicio del evento.
+          format: date
+          title: date
+          type: string
+        end_date:
+          description: Fecha de fin del evento.
+          format: date
+          nullable: true
+          title: end_date
+          type: string
+        status:
+          description: "Siempre `draft`: el evento acaba de crearse (ADR-16)."
+          enum:
+          - draft
+          title: status
+          type: string
+      required:
+      - date
+      - event_id
+      - name
+      - status
+      title: EventoCreadoData
+      type: object
+    EventoPublicadoData:
+      description: Contenido de EV-03 EventoPublicado.
+      properties:
+        event_id:
+          description: Identificador del evento. Pertenece a C2 (Escaleta) y aquí
+            se usa solo como referencia.
+          title: event_id
+          type: string
+        name:
+          description: Nombre del evento.
+          title: name
+          type: string
+        date:
+          description: Fecha de inicio del evento.
+          format: date
+          title: date
+          type: string
+        end_date:
+          description: Fecha de fin del evento.
+          format: date
+          nullable: true
+          title: end_date
+          type: string
+        location:
+          description: Lugar de celebración.
+          title: location
+          type: string
+        status:
+          description: Estado del evento tras el cambio.
+          enum:
+          - draft
+          - published
+          - finished
+          title: status
+          type: string
+      required:
+      - date
+      - event_id
+      - location
+      - name
+      - status
+      title: EventoPublicadoData
+      type: object
+    EventoModificadoData:
+      description: Contenido de EV-15 EventoModificado.
+      properties:
+        event_id:
+          description: Identificador del evento. Pertenece a C2 (Escaleta) y aquí
+            se usa solo como referencia.
+          title: event_id
+          type: string
+        name:
+          description: Nombre del evento.
+          title: name
+          type: string
+        date:
+          description: Fecha de inicio del evento.
+          format: date
+          title: date
+          type: string
+        end_date:
+          description: Fecha de fin del evento.
+          format: date
+          nullable: true
+          title: end_date
+          type: string
+        location:
+          description: Lugar de celebración.
+          title: location
+          type: string
+        status:
+          description: Estado del evento tras el cambio.
+          enum:
+          - draft
+          - published
+          - finished
+          title: status
+          type: string
+      required:
+      - date
+      - event_id
+      - location
+      - name
+      - status
+      title: EventoModificadoData
+      type: object
+    EventoCreadoEvent:
+      allOf:
+      - $ref: '#/components/schemas/DomainEventEnvelope'
+      - properties:
+          type:
+            enum:
+            - EventoCreado
+            type: string
+          source:
+            enum:
+            - C2
+            type: string
+          data:
+            $ref: '#/components/schemas/EventoCreadoData'
+        type: object
+      description: "EV-17 EventoCreado, publicado por C2."
+      example:
+        occurred_at: 2000-01-23T04:56:07.000+00:00
+        aggregate_id: event_belgium
+        data:
+          date: 2000-01-23
+          end_date: 2000-01-23
+          event_id: event_id
+          name: name
+          status: draft
+        source: C2
+        event_uuid: 046b6c7f-0b8a-43b9-b35d-6489e6daee91
+        type: EventoCreado
+        version: 1
+        aggregate_version: 1
+      title: EventoCreadoEvent
+    EventoPublicadoEvent:
+      allOf:
+      - $ref: '#/components/schemas/DomainEventEnvelope'
+      - properties:
+          type:
+            enum:
+            - EventoPublicado
+            type: string
+          source:
+            enum:
+            - C2
+            type: string
+          data:
+            $ref: '#/components/schemas/EventoPublicadoData'
+        type: object
+      description: "EV-03 EventoPublicado, publicado por C2."
+      title: EventoPublicadoEvent
+    EventoModificadoEvent:
+      allOf:
+      - $ref: '#/components/schemas/DomainEventEnvelope'
+      - properties:
+          type:
+            enum:
+            - EventoModificado
+            type: string
+          source:
+            enum:
+            - C2
+            type: string
+          data:
+            $ref: '#/components/schemas/EventoModificadoData'
+        type: object
+      description: "EV-15 EventoModificado, publicado por C2."
+      title: EventoModificadoEvent
+    DomainEvent:
+      description: Evento de dominio recibido. Se elige el esquema según el valor
+        de `type`.
+      discriminator:
+        mapping:
+          EventoCreado: '#/components/schemas/EventoCreadoEvent'
+          EventoPublicado: '#/components/schemas/EventoPublicadoEvent'
+          EventoModificado: '#/components/schemas/EventoModificadoEvent'
+        propertyName: type
+      oneOf:
+      - $ref: '#/components/schemas/EventoCreadoEvent'
+      - $ref: '#/components/schemas/EventoPublicadoEvent'
+      - $ref: '#/components/schemas/EventoModificadoEvent'
+      title: DomainEvent
+    requestCancellation_request:
+      properties:
+        reason:
+          description: Motivo opcional.
+          example: No puedo asistir.
+          title: reason
+          type: string
+      title: requestCancellation_request
+      type: object
+  securitySchemes:
+    bearerAuth:
+      bearerFormat: JWT
+      description: "Contexto de seguridad `{user_id, role}` que construye el API Gateway\
+        \ (C8) tras autenticar al usuario y que viaja firmado en cada llamada (memoria,\
+        \ sección 7.2 y ADR-11). El componente toma user_id y rol de ese contexto\
+        \ y no vuelve a consultar el rol a C1."
+      scheme: bearer
+      type: http

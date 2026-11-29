@@ -1,0 +1,1634 @@
+openapi: 3.0.3
+info:
+  contact:
+    name: Grupo Subsonic — ASEE 2026/27 (UEx)
+  description: |-
+    Contenidos musicales del festival: **artistas**, sus **canciones** (con muestra de audio) y los
+    **géneros**. Es independiente de las ediciones: un artista existe aunque no toque este año.
+    No depende de ningún otro componente de forma síncrona: consume EV-04 y EV-05 de C2 para mantener
+    la réplica `artist_slots` (ADR-10), con la que decide si puede archivar un artista (RN-C3-02).
+    La réplica guarda una entrada por actuación con su estado y su versión (`slot_id → {status, version}`):
+    el orden de los cambios se controla por slot, no por artista (RN-C3-04, ADR-17).
+
+    **Componente:** C3 de la arquitectura de Subsonic Festival (ver memoria de la Práctica 1, sección 4.3).
+
+    **Eventos de dominio que publica:** EV-06 ArtistaActualizado, escrito en `outbox_c3` en la misma transacción que el cambio (ADR-13).
+
+    **Eventos de dominio que consume** (en `POST /domain-events`): EV-04 SlotProgramado y EV-05 SlotModificado, de C2.
+
+    **Convenciones:** JSON en UTF-8; fechas `YYYY-MM-DD` y fecha-hora ISO 8601; importes en euros; errores con el esquema `Error`. Las operaciones sin candado son públicas; `x-roles` indica los roles permitidos.
+  license:
+    name: Uso académico
+  title: Subsonic · C3 Catálogo artístico
+  version: 1.2.0
+  x-component: C3
+  x-domain-events-published:
+  - EV-06 ArtistaActualizado
+  x-domain-events-consumed:
+  - EV-04 SlotProgramado
+  - EV-05 SlotModificado
+servers:
+- description: Microservicio en desarrollo local
+  url: http://localhost:8003/api/v1
+- description: A través del API Gateway (C8) en un despliegue de microservicios
+  url: http://localhost:8000/api/v1/c3
+security:
+- bearerAuth: []
+tags:
+- description: Fichas de artistas.
+  name: Artistas
+- description: Canciones y muestras de audio.
+  name: Canciones
+- description: Géneros musicales.
+  name: Géneros
+- description: Operaciones para otros componentes.
+  name: Interno
+paths:
+  /artists:
+    get:
+      description: Solo artistas `active`; incluye `num_songs`. Ordenados por nombre.
+        No requiere comunicación con otros componentes.
+      operationId: listArtists
+      parameters:
+      - description: Filtra por género.
+        example: Techno
+        explode: true
+        in: query
+        name: genre
+        required: false
+        schema:
+          type: string
+        style: form
+      - description: Busca por nombre.
+        explode: true
+        in: query
+        name: q
+        required: false
+        schema:
+          type: string
+        style: form
+      - description: Lista de identificadores separados por comas. Permite a C8 componer
+          el detalle de un evento (I-04) y a C7 completar sus recomendaciones (I-12)
+          con **una sola llamada** en lugar de una por artista. Los ids que no existan
+          se omiten.
+        example:
+        - artist_nova
+        - artist_echo
+        explode: false
+        in: query
+        name: ids
+        required: false
+        schema:
+          items:
+            type: string
+          maxItems: 100
+          type: array
+        style: form
+      - description: Número máximo de resultados.
+        explode: true
+        in: query
+        name: limit
+        required: false
+        schema:
+          default: 50
+          maximum: 100
+          minimum: 1
+          type: integer
+        style: form
+      - description: Número de resultados a saltar (paginación).
+        explode: true
+        in: query
+        name: offset
+        required: false
+        schema:
+          default: 0
+          minimum: 0
+          type: integer
+        style: form
+      responses:
+        "200":
+          content:
+            application/json:
+              example:
+              - artist_id: artist_nova
+                name: Nova Pulse
+                musicgenre: Techno
+                description: Directo techno hipnótico desde Berlín.
+                image: https://picsum.photos/seed/nova/600/400
+                spotify_id: null
+                num_songs: 3
+              schema:
+                items:
+                  $ref: '#/components/schemas/Artist'
+                type: array
+          description: Artistas.
+        "400":
+          content:
+            application/json:
+              example:
+                success: false
+                code: VALIDATION_ERROR
+                error: El campo 'quantity' debe ser un entero mayor o igual que 1.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Petición mal formada o con datos no válidos.
+      security: []
+      summary: Listar artistas
+      tags:
+      - Artistas
+    post:
+      description: |-
+        Da de alta un artista en el catálogo con `status: active`. Publica EV-06 ArtistaActualizado para que C7 conozca su género (RN-C7-04). No requiere comunicación con otros componentes.
+
+        **Roles permitidos:** admin.
+      operationId: createArtist
+      requestBody:
+        content:
+          application/json:
+            example:
+              name: Nova Pulse
+              musicgenre: Techno
+              description: Directo techno hipnótico.
+            schema:
+              $ref: '#/components/schemas/ArtistCreate'
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Artist'
+          description: Artista creado.
+        "400":
+          content:
+            application/json:
+              example:
+                success: false
+                code: VALIDATION_ERROR
+                error: El campo 'quantity' debe ser un entero mayor o igual que 1.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Petición mal formada o con datos no válidos.
+        "401":
+          content:
+            application/json:
+              example:
+                success: false
+                code: UNAUTHENTICATED
+                error: Se requiere un token de autenticación válido.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Falta la autenticación o el token no es válido.
+        "403":
+          content:
+            application/json:
+              example:
+                success: false
+                code: FORBIDDEN
+                error: Esta operación requiere el rol 'admin'.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: "Autenticado, pero el rol no permite esta operación."
+        "409":
+          content:
+            application/json:
+              example:
+                success: false
+                code: CONFLICT
+                error: Ya existe un artista con ese id.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Ya existe un artista con ese id.
+      summary: Crear un artista
+      tags:
+      - Artistas
+      x-roles:
+      - admin
+  /artists/{artist_id}:
+    get:
+      description: "Ficha pública del artista, también los archivados. No requiere\
+        \ comunicación con otros componentes."
+      operationId: getArtist
+      parameters:
+      - description: Identificador del artista.
+        example: artist_nova
+        explode: false
+        in: path
+        name: artist_id
+        required: true
+        schema:
+          type: string
+        style: simple
+      responses:
+        "200":
+          content:
+            application/json:
+              example:
+                artist_id: artist_nova
+                name: Nova Pulse
+                musicgenre: Techno
+                description: Directo techno hipnótico desde Berlín.
+                image: https://picsum.photos/seed/nova/600/400
+                spotify_id: null
+                num_songs: 3
+                status: active
+              schema:
+                $ref: '#/components/schemas/Artist'
+          description: Artista.
+        "404":
+          content:
+            application/json:
+              example:
+                success: false
+                code: NOT_FOUND
+                error: No existe ningún recurso con ese identificador.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: El recurso solicitado no existe.
+      security: []
+      summary: Obtener un artista
+      tags:
+      - Artistas
+    patch:
+      description: |-
+        Modifica los datos del artista o lo archiva. Los artistas no se borran: se archivan con `status: archived` (RN-C3-02). Solo se puede archivar si no tiene actuaciones activas según la réplica local `artist_slots`, sin consultar a C2. Publica EV-06. No requiere comunicación con otros componentes.
+
+        **Roles permitidos:** admin.
+      operationId: updateArtist
+      parameters:
+      - description: Identificador del artista.
+        example: artist_nova
+        explode: false
+        in: path
+        name: artist_id
+        required: true
+        schema:
+          type: string
+        style: simple
+      requestBody:
+        content:
+          application/json:
+            example:
+              description: Dúo belga de techno melódico.
+              image: https://cdn.subsonic.es/artists/nova.jpg
+            schema:
+              $ref: '#/components/schemas/ArtistUpdate'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Artist'
+          description: Artista actualizado.
+        "400":
+          content:
+            application/json:
+              example:
+                success: false
+                code: VALIDATION_ERROR
+                error: El campo 'quantity' debe ser un entero mayor o igual que 1.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Petición mal formada o con datos no válidos.
+        "401":
+          content:
+            application/json:
+              example:
+                success: false
+                code: UNAUTHENTICATED
+                error: Se requiere un token de autenticación válido.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Falta la autenticación o el token no es válido.
+        "403":
+          content:
+            application/json:
+              example:
+                success: false
+                code: FORBIDDEN
+                error: Esta operación requiere el rol 'admin'.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: "Autenticado, pero el rol no permite esta operación."
+        "404":
+          content:
+            application/json:
+              example:
+                success: false
+                code: NOT_FOUND
+                error: No existe ningún recurso con ese identificador.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: El recurso solicitado no existe.
+        "409":
+          content:
+            application/json:
+              example:
+                success: false
+                code: CONFLICT
+                error: El artista tiene actuaciones programadas y no se puede archivar.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Se intenta archivar un artista con actuaciones activas según
+            `artist_slots` (RN-C3-02).
+      summary: Modificar un artista
+      tags:
+      - Artistas
+      x-roles:
+      - admin
+  /artists/{artist_id}/validation:
+    get:
+      description: |-
+        Interacción I-06 (C2 → C3): C2 la usa al programar o modificar una actuación. Devuelve `exists: true` solo si el artista existe y está `active` (RN-C3-03); si no existe o está archivado responde 200 con `exists: false`, por eso no hay 404. No requiere comunicación con otros componentes.
+
+        **Uso interno:** llamada entre componentes, no expuesta al cliente final a través del gateway.
+      operationId: validateArtist
+      parameters:
+      - description: Identificador del artista que se quiere validar.
+        example: artist_nova
+        explode: false
+        in: path
+        name: artist_id
+        required: true
+        schema:
+          type: string
+        style: simple
+      responses:
+        "200":
+          content:
+            application/json:
+              example:
+                exists: true
+                name: Nova Pulse
+              schema:
+                $ref: '#/components/schemas/ArtistValidation'
+          description: Resultado de la validación.
+        "401":
+          content:
+            application/json:
+              example:
+                success: false
+                code: UNAUTHENTICATED
+                error: Se requiere un token de autenticación válido.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Falta la autenticación o el token no es válido.
+      summary: Validar un artista
+      tags:
+      - Interno
+      x-internal-subsonic: true
+  /artists/{artist_id}/songs:
+    get:
+      description: Devuelve las canciones de un artista. No requiere comunicación
+        con otros componentes.
+      operationId: listArtistSongs
+      parameters:
+      - description: Identificador del artista.
+        example: artist_nova
+        explode: false
+        in: path
+        name: artist_id
+        required: true
+        schema:
+          type: string
+        style: simple
+      responses:
+        "200":
+          content:
+            application/json:
+              example:
+              - song_id: song_01
+                artist_id: artist_nova
+                title: Subsurface
+                author: Nova Pulse
+                album: Depths
+                musicgenre: Techno
+                duration: 5:12
+                release: "2025"
+                preview_url: https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3
+                created_at: 2026-01-15
+              schema:
+                items:
+                  $ref: '#/components/schemas/Song'
+                type: array
+          description: Canciones.
+        "404":
+          content:
+            application/json:
+              example:
+                success: false
+                code: NOT_FOUND
+                error: No existe ningún recurso con ese identificador.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: El recurso solicitado no existe.
+      security: []
+      summary: Canciones de un artista
+      tags:
+      - Canciones
+    post:
+      description: |-
+        La canción queda asociada a este artista (RN-C3-01). No requiere comunicación con otros componentes.
+
+        **Roles permitidos:** admin.
+      operationId: createSong
+      parameters:
+      - description: Identificador del artista.
+        example: artist_nova
+        explode: false
+        in: path
+        name: artist_id
+        required: true
+        schema:
+          type: string
+        style: simple
+      requestBody:
+        content:
+          application/json:
+            example:
+              title: Subsurface
+              album: Depths
+              duration: 5:12
+              release: "2025"
+            schema:
+              $ref: '#/components/schemas/SongCreate'
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              example:
+                song_id: song_01
+                artist_id: artist_nova
+                title: Subsurface
+                author: Nova Pulse
+                album: Depths
+                musicgenre: Techno
+                duration: 5:12
+                release: "2025"
+                preview_url: https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3
+                created_at: 2026-01-15
+              schema:
+                $ref: '#/components/schemas/Song'
+          description: Canción creada.
+        "400":
+          content:
+            application/json:
+              example:
+                success: false
+                code: VALIDATION_ERROR
+                error: El campo 'quantity' debe ser un entero mayor o igual que 1.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Petición mal formada o con datos no válidos.
+        "401":
+          content:
+            application/json:
+              example:
+                success: false
+                code: UNAUTHENTICATED
+                error: Se requiere un token de autenticación válido.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Falta la autenticación o el token no es válido.
+        "403":
+          content:
+            application/json:
+              example:
+                success: false
+                code: FORBIDDEN
+                error: Esta operación requiere el rol 'admin'.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: "Autenticado, pero el rol no permite esta operación."
+        "404":
+          content:
+            application/json:
+              example:
+                success: false
+                code: NOT_FOUND
+                error: No existe ningún recurso con ese identificador.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: El recurso solicitado no existe.
+      summary: Añadir una canción al artista
+      tags:
+      - Canciones
+      x-roles:
+      - admin
+  /songs:
+    get:
+      description: "Devuelve las canciones del catálogo, con la opción de filtrar\
+        \ por género. No requiere comunicación con otros componentes."
+      operationId: listSongs
+      parameters:
+      - description: Filtra por género.
+        explode: true
+        in: query
+        name: genre
+        required: false
+        schema:
+          type: string
+        style: form
+      - description: Orden.
+        explode: true
+        in: query
+        name: sort
+        required: false
+        schema:
+          default: title
+          enum:
+          - title
+          - -created_at
+          type: string
+        style: form
+      - description: Número máximo de resultados.
+        explode: true
+        in: query
+        name: limit
+        required: false
+        schema:
+          default: 50
+          maximum: 100
+          minimum: 1
+          type: integer
+        style: form
+      - description: Número de resultados a saltar (paginación).
+        explode: true
+        in: query
+        name: offset
+        required: false
+        schema:
+          default: 0
+          minimum: 0
+          type: integer
+        style: form
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/Song'
+                type: array
+          description: Canciones.
+        "400":
+          content:
+            application/json:
+              example:
+                success: false
+                code: VALIDATION_ERROR
+                error: El campo 'quantity' debe ser un entero mayor o igual que 1.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Petición mal formada o con datos no válidos.
+      security: []
+      summary: Listar canciones
+      tags:
+      - Canciones
+  /songs/{song_id}:
+    delete:
+      description: |-
+        Elimina una canción del catálogo. No requiere comunicación con otros componentes.
+
+        **Roles permitidos:** admin.
+      operationId: deleteSong
+      parameters:
+      - description: Identificador de la canción.
+        example: song_01
+        explode: false
+        in: path
+        name: song_id
+        required: true
+        schema:
+          type: string
+        style: simple
+      responses:
+        "204":
+          description: Eliminada.
+        "401":
+          content:
+            application/json:
+              example:
+                success: false
+                code: UNAUTHENTICATED
+                error: Se requiere un token de autenticación válido.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Falta la autenticación o el token no es válido.
+        "403":
+          content:
+            application/json:
+              example:
+                success: false
+                code: FORBIDDEN
+                error: Esta operación requiere el rol 'admin'.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: "Autenticado, pero el rol no permite esta operación."
+        "404":
+          content:
+            application/json:
+              example:
+                success: false
+                code: NOT_FOUND
+                error: No existe ningún recurso con ese identificador.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: El recurso solicitado no existe.
+      summary: Eliminar una canción
+      tags:
+      - Canciones
+      x-roles:
+      - admin
+    get:
+      description: Devuelve una canción a partir de su identificador. No requiere
+        comunicación con otros componentes.
+      operationId: getSong
+      parameters:
+      - description: Identificador de la canción.
+        example: song_01
+        explode: false
+        in: path
+        name: song_id
+        required: true
+        schema:
+          type: string
+        style: simple
+      responses:
+        "200":
+          content:
+            application/json:
+              example:
+                song_id: song_01
+                artist_id: artist_nova
+                title: Subsurface
+                author: Nova Pulse
+                album: Depths
+                musicgenre: Techno
+                duration: 5:12
+                release: "2025"
+                preview_url: https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3
+                created_at: 2026-01-15
+              schema:
+                $ref: '#/components/schemas/Song'
+          description: Canción.
+        "404":
+          content:
+            application/json:
+              example:
+                success: false
+                code: NOT_FOUND
+                error: No existe ningún recurso con ese identificador.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: El recurso solicitado no existe.
+      security: []
+      summary: Obtener una canción
+      tags:
+      - Canciones
+    patch:
+      description: |-
+        Modifica los datos de una canción. Su artista y su género no cambian (RN-C3-01). No requiere comunicación con otros componentes.
+
+        **Roles permitidos:** admin.
+      operationId: updateSong
+      parameters:
+      - description: Identificador de la canción.
+        example: song_01
+        explode: false
+        in: path
+        name: song_id
+        required: true
+        schema:
+          type: string
+        style: simple
+      requestBody:
+        content:
+          application/json:
+            example:
+              title: Midnight Pulse (Extended Mix)
+              duration: 7:45
+            schema:
+              $ref: '#/components/schemas/SongUpdate'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Song'
+          description: Canción actualizada.
+        "400":
+          content:
+            application/json:
+              example:
+                success: false
+                code: VALIDATION_ERROR
+                error: El campo 'quantity' debe ser un entero mayor o igual que 1.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Petición mal formada o con datos no válidos.
+        "401":
+          content:
+            application/json:
+              example:
+                success: false
+                code: UNAUTHENTICATED
+                error: Se requiere un token de autenticación válido.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Falta la autenticación o el token no es válido.
+        "403":
+          content:
+            application/json:
+              example:
+                success: false
+                code: FORBIDDEN
+                error: Esta operación requiere el rol 'admin'.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: "Autenticado, pero el rol no permite esta operación."
+        "404":
+          content:
+            application/json:
+              example:
+                success: false
+                code: NOT_FOUND
+                error: No existe ningún recurso con ese identificador.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: El recurso solicitado no existe.
+      summary: Modificar una canción
+      tags:
+      - Canciones
+      x-roles:
+      - admin
+  /genres:
+    get:
+      description: Devuelve los géneros musicales disponibles. No requiere comunicación
+        con otros componentes.
+      operationId: listGenres
+      responses:
+        "200":
+          content:
+            application/json:
+              example:
+              - genre_id: techno
+                description: Techno
+              schema:
+                items:
+                  $ref: '#/components/schemas/Genre'
+                type: array
+          description: Géneros.
+        "500":
+          content:
+            application/json:
+              example:
+                success: false
+                code: INTERNAL_ERROR
+                error: Error interno. Inténtelo más tarde.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Error inesperado del servidor.
+      security: []
+      summary: Listar géneros
+      tags:
+      - Géneros
+    post:
+      description: |-
+        Da de alta un género musical nuevo. No requiere comunicación con otros componentes.
+
+        **Roles permitidos:** admin.
+      operationId: createGenre
+      requestBody:
+        content:
+          application/json:
+            example:
+              genre_id: techno
+              description: Techno
+            schema:
+              $ref: '#/components/schemas/Genre'
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Genre'
+          description: Género creado.
+        "400":
+          content:
+            application/json:
+              example:
+                success: false
+                code: VALIDATION_ERROR
+                error: El campo 'quantity' debe ser un entero mayor o igual que 1.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Petición mal formada o con datos no válidos.
+        "401":
+          content:
+            application/json:
+              example:
+                success: false
+                code: UNAUTHENTICATED
+                error: Se requiere un token de autenticación válido.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Falta la autenticación o el token no es válido.
+        "403":
+          content:
+            application/json:
+              example:
+                success: false
+                code: FORBIDDEN
+                error: Esta operación requiere el rol 'admin'.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: "Autenticado, pero el rol no permite esta operación."
+        "409":
+          content:
+            application/json:
+              example:
+                success: false
+                code: CONFLICT
+                error: El recurso no está en un estado que permita esta operación.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: La operación entra en conflicto con el estado actual del recurso.
+      summary: Crear un género
+      tags:
+      - Géneros
+      x-roles:
+      - admin
+  /domain-events:
+    post:
+      description: |-
+        Recibe EV-04 SlotProgramado y EV-05 SlotModificado de C2 y mantiene la réplica `artist_slots` (ADR-10), con una entrada por actuación `slot_id → {status, version}`:
+
+        - EV-04 añade la entrada en el artista con el estado y la versión del slot.
+        - EV-05 actualiza el estado de la entrada (`scheduled`, `confirmed` o `cancelled`). Si trae `previous_artist_id`, además marca el slot como `moved` en el artista anterior con la misma versión, de modo que un mensaje antiguo no lo reactive (RN-C3-04).
+        - Un cambio solo se aplica si su `aggregate_version` es mayor que la versión guardada para ese slot; si no, se descarta y se responde igualmente 204 (duplicado o desordenado, ADR-17).
+
+        Con esa réplica C3 decide si puede archivar un artista sin consultar a C2 (RN-C3-02). El sobre es el común de la memoria (6.4) y `type` determina el esquema de `data` (discriminador). Es una comunicación asíncrona por eventos: no hace llamadas síncronas a otros componentes.
+
+        **Uso interno:** solo acepta mensajes del publicador o del broker (memoria 7.2); no expuesto al cliente final a través del gateway.
+      operationId: ingestDomainEvent
+      requestBody:
+        content:
+          application/json:
+            examples:
+              programado:
+                summary: EV-04 SlotProgramado
+                value:
+                  event_uuid: 0b6e2f4c-1d3a-4c8e-9f21-7a5b3c2d1e40
+                  type: SlotProgramado
+                  version: 1
+                  occurred_at: 2026-06-02T10:15:00Z
+                  source: C2
+                  data:
+                    slot_id: slot_0001
+                    event_id: event_belgium
+                    stage_id: space_main_stage
+                    artist_id: artist_nova
+                    start: 2026-07-24T22:00:00+02:00
+                    end: 2026-07-24T23:30:00+02:00
+                    status: scheduled
+                  aggregate_id: slot_0001
+                  aggregate_version: 1
+              cambioArtista:
+                summary: EV-05 SlotModificado con cambio de artista
+                value:
+                  event_uuid: 2c9d7e1f-3a4b-4d5e-8f60-1b2c3d4e5f60
+                  type: SlotModificado
+                  version: 1
+                  occurred_at: 2026-06-10T12:00:00Z
+                  source: C2
+                  data:
+                    slot_id: slot_0001
+                    event_id: event_belgium
+                    stage_id: space_main_stage
+                    artist_id: artist_echo
+                    start: 2026-07-24T22:00:00+02:00
+                    end: 2026-07-24T23:30:00+02:00
+                    status: scheduled
+                    previous_artist_id: artist_nova
+                  aggregate_id: slot_0001
+                  aggregate_version: 2
+            schema:
+              $ref: '#/components/schemas/DomainEvent'
+        required: true
+      responses:
+        "204":
+          description: "Evento aceptado (memoria, Anexo B). También se responde 204\
+            \ si era un duplicado o una versión ya aplicada: la operación es idempotente\
+            \ y el publicador no debe reintentar."
+        "400":
+          content:
+            application/json:
+              example:
+                success: false
+                code: VALIDATION_ERROR
+                error: Tipo de evento no admitido por este componente.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: "El sobre no es válido, el tipo de evento no lo consume este\
+            \ componente o la versión del contrato no está soportada."
+        "401":
+          content:
+            application/json:
+              example:
+                success: false
+                code: UNAUTHENTICATED
+                error: Se requiere un token de autenticación válido.
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Falta la autenticación o el token no es válido.
+      summary: Recibir un evento de dominio para la réplica local
+      tags:
+      - Interno
+      x-internal-subsonic: true
+components:
+  responses:
+    BadRequest:
+      content:
+        application/json:
+          example:
+            success: false
+            code: VALIDATION_ERROR
+            error: El campo 'quantity' debe ser un entero mayor o igual que 1.
+          schema:
+            $ref: '#/components/schemas/Error'
+      description: Petición mal formada o con datos no válidos.
+    Unauthorized:
+      content:
+        application/json:
+          example:
+            success: false
+            code: UNAUTHENTICATED
+            error: Se requiere un token de autenticación válido.
+          schema:
+            $ref: '#/components/schemas/Error'
+      description: Falta la autenticación o el token no es válido.
+    Forbidden:
+      content:
+        application/json:
+          example:
+            success: false
+            code: FORBIDDEN
+            error: Esta operación requiere el rol 'admin'.
+          schema:
+            $ref: '#/components/schemas/Error'
+      description: "Autenticado, pero el rol no permite esta operación."
+    NotFound:
+      content:
+        application/json:
+          example:
+            success: false
+            code: NOT_FOUND
+            error: No existe ningún recurso con ese identificador.
+          schema:
+            $ref: '#/components/schemas/Error'
+      description: El recurso solicitado no existe.
+    Conflict:
+      content:
+        application/json:
+          example:
+            success: false
+            code: CONFLICT
+            error: El recurso no está en un estado que permita esta operación.
+          schema:
+            $ref: '#/components/schemas/Error'
+      description: La operación entra en conflicto con el estado actual del recurso.
+    InternalError:
+      content:
+        application/json:
+          example:
+            success: false
+            code: INTERNAL_ERROR
+            error: Error interno. Inténtelo más tarde.
+          schema:
+            $ref: '#/components/schemas/Error'
+      description: Error inesperado del servidor.
+  schemas:
+    Error:
+      description: Formato común de error de todos los componentes.
+      example:
+        code: NOT_FOUND
+        success: false
+        details:
+          key: ""
+        error: No existe el recurso.
+      properties:
+        success:
+          description: Siempre false en una respuesta de error.
+          example: false
+          title: success
+          type: boolean
+        code:
+          description: "Código de error estable, útil para el cliente."
+          example: NOT_FOUND
+          title: code
+          type: string
+        error:
+          description: Mensaje legible para una persona.
+          example: No existe el recurso.
+          title: error
+          type: string
+        details:
+          additionalProperties: true
+          description: Información adicional (p. ej. campos no válidos).
+          nullable: true
+          title: details
+          type: object
+      required:
+      - code
+      - error
+      - success
+      title: Error
+      type: object
+    Artist:
+      example:
+        image: https://openapi-generator.tech
+        musicgenre: Techno
+        spotify_id: spotify_id
+        name: Nova Pulse
+        num_songs: 3
+        description: description
+        artist_id: artist_nova
+        status: active
+      properties:
+        artist_id:
+          description: "Identificador único del artista, asignado por este componente."
+          example: artist_nova
+          title: artist_id
+          type: string
+        name:
+          description: Nombre artístico.
+          example: Nova Pulse
+          title: name
+          type: string
+        musicgenre:
+          description: Género principal.
+          example: Techno
+          title: musicgenre
+          type: string
+        description:
+          description: Biografía breve del artista.
+          title: description
+          type: string
+        image:
+          description: URL de la imagen que se muestra en la web.
+          format: uri
+          title: image
+          type: string
+        spotify_id:
+          description: "Identificador del artista en Spotify, para enlazar su perfil."
+          nullable: true
+          title: spotify_id
+          type: string
+        num_songs:
+          description: Número de canciones en el catálogo.
+          example: 3
+          format: int32
+          minimum: 0
+          title: num_songs
+          type: integer
+        status:
+          $ref: '#/components/schemas/ArtistStatus'
+      required:
+      - artist_id
+      - musicgenre
+      - name
+      title: Artist
+      type: object
+    ArtistStatus:
+      description: "Estado del artista. Los artistas no se borran, se archivan (RN-C3-02)."
+      enum:
+      - active
+      - archived
+      example: active
+      title: ArtistStatus
+      type: string
+    ArtistValidation:
+      description: Respuesta de la validación I-06.
+      example:
+        name: Nova Pulse
+        exists: true
+      properties:
+        exists:
+          description: true solo si el artista existe y está activo (RN-C3-03).
+          example: true
+          title: exists
+          type: boolean
+        name:
+          description: "Nombre artístico, para que C2 lo muestre en la actuación;\
+            \ null si exists es false."
+          example: Nova Pulse
+          nullable: true
+          title: name
+          type: string
+      required:
+      - exists
+      title: ArtistValidation
+      type: object
+    ArtistCreate:
+      example:
+        image: https://openapi-generator.tech
+        musicgenre: musicgenre
+        spotify_id: spotify_id
+        name: name
+        description: description
+        artist_id: artist_nova
+      properties:
+        artist_id:
+          description: Opcional; si no se indica se genera.
+          example: artist_nova
+          pattern: "^[a-z0-9_]+$"
+          title: artist_id
+          type: string
+        name:
+          description: Nombre artístico.
+          minLength: 1
+          title: name
+          type: string
+        musicgenre:
+          description: Género musical (identificador de `/genres`).
+          title: musicgenre
+          type: string
+        description:
+          description: Biografía breve del artista.
+          title: description
+          type: string
+        image:
+          description: URL de la imagen que se muestra en la web.
+          format: uri
+          title: image
+          type: string
+        spotify_id:
+          description: "Identificador del artista en Spotify, para enlazar su perfil."
+          title: spotify_id
+          type: string
+      required:
+      - musicgenre
+      - name
+      title: ArtistCreate
+      type: object
+    ArtistUpdate:
+      example:
+        image: https://openapi-generator.tech
+        musicgenre: musicgenre
+        spotify_id: spotify_id
+        name: name
+        description: description
+        status: active
+      minProperties: 1
+      properties:
+        name:
+          description: Nombre artístico.
+          title: name
+          type: string
+        musicgenre:
+          description: Género musical (identificador de `/genres`).
+          title: musicgenre
+          type: string
+        description:
+          description: Biografía breve del artista.
+          title: description
+          type: string
+        image:
+          description: URL de la imagen que se muestra en la web.
+          format: uri
+          title: image
+          type: string
+        spotify_id:
+          description: "Identificador del artista en Spotify, para enlazar su perfil."
+          nullable: true
+          title: spotify_id
+          type: string
+        status:
+          $ref: '#/components/schemas/ArtistStatus'
+      title: ArtistUpdate
+      type: object
+    Song:
+      example:
+        duration: 5:12
+        song_id: song_01
+        musicgenre: musicgenre
+        author: author
+        album: album
+        release: "2025"
+        preview_url: https://openapi-generator.tech
+        created_at: 2000-01-23
+        title: title
+        artist_id: artist_nova
+      properties:
+        song_id:
+          description: "Identificador único de la canción, asignado por este componente."
+          example: song_01
+          title: song_id
+          type: string
+        artist_id:
+          description: "Identificador único del artista, asignado por este componente."
+          example: artist_nova
+          title: artist_id
+          type: string
+        title:
+          description: Título de la canción.
+          title: title
+          type: string
+        author:
+          description: Autor o autores de la canción.
+          title: author
+          type: string
+        album:
+          description: Álbum en el que se publicó.
+          title: album
+          type: string
+        musicgenre:
+          description: Género musical (identificador de `/genres`).
+          title: musicgenre
+          type: string
+        duration:
+          description: Duración mm:ss.
+          example: 5:12
+          pattern: "^[0-9]{1,2}:[0-5][0-9]$"
+          title: duration
+          type: string
+        release:
+          description: Año.
+          example: "2025"
+          title: release
+          type: string
+        preview_url:
+          description: Muestra de audio.
+          format: uri
+          title: preview_url
+          type: string
+        created_at:
+          description: Fecha de alta en el catálogo.
+          format: date
+          title: created_at
+          type: string
+      required:
+      - artist_id
+      - song_id
+      - title
+      title: Song
+      type: object
+    SongCreate:
+      example:
+        duration: 5:12
+        album: album
+        release: release
+        preview_url: https://openapi-generator.tech
+        title: title
+      properties:
+        title:
+          description: Título de la canción.
+          minLength: 1
+          title: title
+          type: string
+        album:
+          description: Álbum en el que se publicó.
+          title: album
+          type: string
+        duration:
+          description: Duración mm:ss.
+          example: 5:12
+          pattern: "^[0-9]{1,2}:[0-5][0-9]$"
+          title: duration
+          type: string
+        release:
+          description: Año de publicación.
+          title: release
+          type: string
+        preview_url:
+          description: URL de una muestra de audio de la canción.
+          format: uri
+          title: preview_url
+          type: string
+      required:
+      - title
+      title: SongCreate
+      type: object
+    SongUpdate:
+      example:
+        duration: 5:12
+        album: album
+        release: release
+        preview_url: https://openapi-generator.tech
+        title: title
+      minProperties: 1
+      properties:
+        title:
+          description: Título de la canción.
+          title: title
+          type: string
+        album:
+          description: Álbum en el que se publicó.
+          title: album
+          type: string
+        duration:
+          description: Duración mm:ss.
+          example: 5:12
+          pattern: "^[0-9]{1,2}:[0-5][0-9]$"
+          title: duration
+          type: string
+        release:
+          description: Año de publicación.
+          title: release
+          type: string
+        preview_url:
+          description: URL de una muestra de audio de la canción.
+          format: uri
+          title: preview_url
+          type: string
+      title: SongUpdate
+      type: object
+    Genre:
+      example:
+        description: Techno
+        genre_id: techno
+      properties:
+        genre_id:
+          description: "Identificador único del género musical, asignado por este\
+            \ componente."
+          example: techno
+          pattern: "^[a-z0-9_]+$"
+          title: genre_id
+          type: string
+        description:
+          description: Nombre legible del género.
+          example: Techno
+          title: description
+          type: string
+      required:
+      - description
+      - genre_id
+      title: Genre
+      type: object
+    DomainEventEnvelope:
+      description: "Sobre común de todos los eventos de dominio (memoria, sección\
+        \ 6.4). El campo `type` determina qué esquema tiene `data`. El productor lo\
+        \ escribe en su outbox en la misma transacción que el cambio (ADR-13) y el\
+        \ publicador lo entrega al menos una vez (6.5). C3 aplica un cambio de `artist_slots`\
+        \ solo si `aggregate_version` es mayor que la versión guardada para **ese\
+        \ slot** (RN-C3-04)."
+      properties:
+        event_uuid:
+          description: "Identificador único del evento, para la idempotencia."
+          format: uuid
+          title: event_uuid
+          type: string
+        type:
+          description: "Tipo de evento (catálogo EV-01..EV-19 de la memoria, 6.4)."
+          title: type
+          type: string
+        version:
+          description: Versión del contrato del evento (no confundir con `aggregate_version`).
+          example: 1
+          format: int32
+          minimum: 1
+          title: version
+          type: integer
+        occurred_at:
+          description: "Instante en que ocurrió el hecho (UTC). Es solo informativo:\
+            \ no se usa para ordenar los cambios (ADR-17)."
+          format: date-time
+          title: occurred_at
+          type: string
+        source:
+          description: Componente productor.
+          enum:
+          - C1
+          - C2
+          - C3
+          - C4
+          - C5
+          - C6
+          title: source
+          type: string
+        aggregate_id:
+          description: "Documento que cambió (p. ej. `event_belgium`, `slot_0001`,\
+            \ `tk_8f2a91`)."
+          example: event_belgium
+          title: aggregate_id
+          type: string
+        aggregate_version:
+          description: Versión del agregado tras el cambio. El productor la incrementa
+            en la misma transacción (P8); las réplicas aplican el cambio solo si es
+            mayor que la versión guardada (ADR-17).
+          example: 1
+          format: int32
+          minimum: 1
+          title: aggregate_version
+          type: integer
+        data:
+          description: Contenido específico del tipo de evento.
+          title: data
+          type: object
+      required:
+      - aggregate_id
+      - aggregate_version
+      - data
+      - event_uuid
+      - occurred_at
+      - source
+      - type
+      - version
+      title: DomainEventEnvelope
+      type: object
+    SlotProgramadoData:
+      description: Contenido de EV-04 SlotProgramado. Viaja completo (no solo los
+        campos cambiados) para que la réplica pueda sustituir su copia sin conocer
+        el estado anterior.
+      example:
+        event_id: event_id
+        slot_id: slot_id
+        stage_id: stage_id
+        start: 2000-01-23T04:56:07.000+00:00
+        end: 2000-01-23T04:56:07.000+00:00
+        artist_id: artist_id
+        status: scheduled
+      properties:
+        slot_id:
+          description: Identificador de la actuación. Pertenece a C2 (Escaleta) y
+            aquí se usa solo como referencia.
+          title: slot_id
+          type: string
+        event_id:
+          description: Identificador del evento. Pertenece a C2 (Escaleta) y aquí
+            se usa solo como referencia.
+          title: event_id
+          type: string
+        artist_id:
+          description: Identificador del artista. Pertenece a C3 (Catálogo) y aquí
+            se usa solo como referencia.
+          title: artist_id
+          type: string
+        stage_id:
+          description: Espacio de tipo escenario. Pertenece a C4 (Espacios) y aquí
+            se usa solo como referencia.
+          title: stage_id
+          type: string
+        start:
+          description: Inicio de la actuación.
+          format: date-time
+          title: start
+          type: string
+        end:
+          description: Fin de la actuación.
+          format: date-time
+          title: end
+          type: string
+        status:
+          description: Estado de la actuación tras el cambio.
+          enum:
+          - scheduled
+          - confirmed
+          - cancelled
+          title: status
+          type: string
+      required:
+      - artist_id
+      - end
+      - event_id
+      - slot_id
+      - stage_id
+      - start
+      - status
+      title: SlotProgramadoData
+      type: object
+    SlotProgramadoEvent:
+      allOf:
+      - $ref: '#/components/schemas/DomainEventEnvelope'
+      - properties:
+          type:
+            enum:
+            - SlotProgramado
+            type: string
+          source:
+            enum:
+            - C2
+            type: string
+          data:
+            $ref: '#/components/schemas/SlotProgramadoData'
+        type: object
+      description: "EV-04 SlotProgramado, publicado por C2."
+      example:
+        occurred_at: 2000-01-23T04:56:07.000+00:00
+        aggregate_id: event_belgium
+        data:
+          event_id: event_id
+          slot_id: slot_id
+          stage_id: stage_id
+          start: 2000-01-23T04:56:07.000+00:00
+          end: 2000-01-23T04:56:07.000+00:00
+          artist_id: artist_id
+          status: scheduled
+        source: C2
+        event_uuid: 046b6c7f-0b8a-43b9-b35d-6489e6daee91
+        type: SlotProgramado
+        version: 1
+        aggregate_version: 1
+      title: SlotProgramadoEvent
+    SlotModificadoData:
+      description: Contenido de EV-05 SlotModificado. Viaja completo (no solo los
+        campos cambiados) para que la réplica pueda sustituir su copia sin conocer
+        el estado anterior.
+      properties:
+        slot_id:
+          description: Identificador de la actuación. Pertenece a C2 (Escaleta) y
+            aquí se usa solo como referencia.
+          title: slot_id
+          type: string
+        event_id:
+          description: Identificador del evento. Pertenece a C2 (Escaleta) y aquí
+            se usa solo como referencia.
+          title: event_id
+          type: string
+        artist_id:
+          description: Identificador del artista. Pertenece a C3 (Catálogo) y aquí
+            se usa solo como referencia.
+          title: artist_id
+          type: string
+        previous_artist_id:
+          description: "Solo si cambió el artista: artista anterior. C3 marca el slot\
+            \ como `moved` en ese artista con la misma versión (RN-C3-04)."
+          nullable: true
+          title: previous_artist_id
+          type: string
+        stage_id:
+          description: Espacio de tipo escenario. Pertenece a C4 (Espacios) y aquí
+            se usa solo como referencia.
+          title: stage_id
+          type: string
+        start:
+          description: Inicio de la actuación.
+          format: date-time
+          title: start
+          type: string
+        end:
+          description: Fin de la actuación.
+          format: date-time
+          title: end
+          type: string
+        status:
+          description: Estado de la actuación tras el cambio.
+          enum:
+          - scheduled
+          - confirmed
+          - cancelled
+          title: status
+          type: string
+      required:
+      - artist_id
+      - end
+      - event_id
+      - slot_id
+      - stage_id
+      - start
+      - status
+      title: SlotModificadoData
+      type: object
+    SlotModificadoEvent:
+      allOf:
+      - $ref: '#/components/schemas/DomainEventEnvelope'
+      - properties:
+          type:
+            enum:
+            - SlotModificado
+            type: string
+          source:
+            enum:
+            - C2
+            type: string
+          data:
+            $ref: '#/components/schemas/SlotModificadoData'
+        type: object
+      description: "EV-05 SlotModificado, publicado por C2."
+      title: SlotModificadoEvent
+    DomainEvent:
+      description: Evento de dominio recibido. Se elige el esquema según el valor
+        de `type`.
+      discriminator:
+        mapping:
+          SlotProgramado: '#/components/schemas/SlotProgramadoEvent'
+          SlotModificado: '#/components/schemas/SlotModificadoEvent'
+        propertyName: type
+      oneOf:
+      - $ref: '#/components/schemas/SlotProgramadoEvent'
+      - $ref: '#/components/schemas/SlotModificadoEvent'
+      title: DomainEvent
+  securitySchemes:
+    bearerAuth:
+      bearerFormat: JWT
+      description: "Contexto de seguridad `{user_id, role}` que construye el API Gateway\
+        \ (C8) tras autenticar al usuario y que viaja firmado en cada llamada (memoria,\
+        \ sección 7.2 y ADR-11). El componente toma user_id y rol de ese contexto\
+        \ y no vuelve a consultar el rol a C1."
+      scheme: bearer
+      type: http

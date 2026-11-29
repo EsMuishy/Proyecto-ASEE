@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="es" data-bs-theme="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% block title %}Subsonic Festival{% endblock %}</title>
+    {# Bootstrap va en local (view/static/vendor) para que funcione sin Internet #}
+    <link href="/static/vendor/bootstrap/bootstrap.min.css" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link href="/static/styles.css" rel="stylesheet">
+    <!-- Respaldo: fondo oscuro y texto claro aunque styles.css no cargue -->
+    <style>body{background:#0c0a1a;color:#f3f0ff;font-family:'Inter',system-ui,sans-serif;}</style>
+
+    {#
+      Firebase Auth (solo front-end / login). Solo se carga si existe
+      firebase_web_config.json con una apiKey valida. Sin conexion o sin
+      config, window.auth vale null y la web sigue funcionando con el acceso demo.
+    #}
+    <script>window.auth = null;</script>
+    {% if firebase_enabled %}
+    <script src="https://www.gstatic.com/firebasejs/9.6.10/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.6.10/firebase-auth-compat.js"></script>
+    <script>
+        try {
+            firebase.initializeApp({{ firebase_config | tojson }});
+            window.auth = firebase.auth();
+        } catch (e) {
+            console.warn("Firebase no disponible:", e);
+        }
+    </script>
+    {% endif %}
+</head>
+<body>
+    <div class="bg-wrapper">
+        <div class="aura aura-1"></div>
+        <div class="aura aura-2"></div>
+        <div class="aura aura-3"></div>
+    </div>
+
+    {% set session = data.session if data and data.session else None %}
+    {% set role = session.role if session else 'visitor' %}
+    {# Enlace del menu: se marca el de la pagina en la que estas #}
+    {% macro nav(href, texto) -%}
+    <li class="nav-item"><a class="nav-link{% if request.url.path == href %} active{% endif %}" href="{{ href }}"
+        {%- if request.url.path == href %} aria-current="page"{% endif %}>{{ texto }}</a></li>
+    {%- endmacro %}
+    <nav class="navbar navbar-expand-lg subsonic sticky-top role-{{ role }}">
+        <div class="container">
+            <a class="navbar-brand brand-logo" href="/">Subsonic</a>
+            <button class="navbar-toggler border-0" type="button" data-bs-toggle="collapse"
+                    data-bs-target="#nav" aria-label="Menú"><span class="navbar-toggler-icon"></span></button>
+            <div class="collapse navbar-collapse" id="nav">
+                <ul class="navbar-nav me-auto">
+                    {% if role == 'visitor' %}
+                    {{ nav("/", "Eventos") }}
+                    {{ nav("/tienda", "Entradas") }}
+                    {{ nav("/merch", "Merch") }}
+                    {{ nav("/artists", "Artistas") }}
+                    {{ nav("/spaces", "Espacios") }}
+                    {{ nav("/providers", "Proveedores") }}
+
+                    {% elif role == 'client' %}
+                    {{ nav("/dashboard", "Inicio") }}
+                    {{ nav("/", "Eventos") }}
+                    {{ nav("/tienda", "Entradas") }}
+                    {{ nav("/merch", "Merch") }}
+                    {{ nav("/artists", "Artistas") }}
+                    {{ nav("/my-tickets", "Mis compras") }}
+
+                    {% elif role == 'provider' %}
+                    {{ nav("/dashboard", "Inicio") }}
+                    {{ nav("/", "Eventos") }}
+                    {{ nav("/spaces", "Espacios") }}
+                    {{ nav("/providers", "Proveedores") }}
+                    {{ nav("/provider/history", "Mis espacios") }}
+
+                    {% elif role == 'admin' %}
+                    {{ nav("/admin", "Panel") }}
+                    {{ nav("/admin/stats", "Estadísticas") }}
+                    {{ nav("/", "Eventos") }}
+                    {{ nav("/tienda", "Entradas") }}
+                    {{ nav("/merch", "Merch") }}
+                    {{ nav("/artists", "Artistas") }}
+                    {{ nav("/spaces", "Espacios") }}
+                    {{ nav("/providers", "Proveedores") }}
+                    {% endif %}
+                </ul>
+                <ul class="navbar-nav align-items-lg-center">
+                    {% if session %}
+                    <li class="nav-item me-2"><span class="role-pill">{{ ROLES.get(session.role, session.role) }}</span></li>
+                    <li class="nav-item"><a class="nav-link" href="/profile">{{ session.name or session.email_user }}</a></li>
+                    <li class="nav-item"><button class="btn btn-ghost btn-sm ms-2" onclick="logout()">Salir</button></li>
+                    {% else %}
+                    <li class="nav-item"><a class="btn btn-neon btn-sm" href="/login">Entrar</a></li>
+                    {% endif %}
+                </ul>
+            </div>
+        </div>
+    </nav>
+
+    <main class="container">
+        {% if data_error %}
+        <div class="alert alert-warning d-flex align-items-center gap-2 mt-3 mb-0" role="alert">
+            <span>No hemos podido cargar todos los datos: puede que falte algo en esta página.</span>
+            <a href="" class="alert-link ms-auto">Reintentar</a>
+        </div>
+        {% endif %}
+        {% block content %}{% endblock %}
+    </main>
+
+    <footer class="subsonic">
+        <div class="container d-flex flex-wrap justify-content-between gap-2">
+            <span>Subsonic Festival · Arquitecturas Software para Entornos Empresariales 2026/27
+                · <a href="/api-docs" class="text-muted-2">API (OpenAPI)</a></span>
+            <span class="mode-badge mode-{{ app_mode }}" title="Origen de los datos">
+                {{ {'firebase': 'Firebase', 'microservicios': 'Microservicios (a través de C8)'}.get(app_mode, 'Modo demo (datos en memoria)') }}
+            </span>
+        </div>
+    </footer>
+
+    <script src="/static/vendor/bootstrap/bootstrap.bundle.min.js"></script>
+    <script>
+        // Helper comun para las llamadas POST con JSON al back-end
+        function postJSON(url, body){
+            return fetch(url, {
+                method: "POST",
+                headers: {"Content-Type": "application/json"},
+                body: JSON.stringify(body || {})
+            }).then(r => r.json());
+        }
+        function logout(){
+            postJSON("/logout").finally(() => {
+                const done = () => window.location.href = "/";
+                if (window.auth) { window.auth.signOut().finally(done); } else { done(); }
+            });
+        }
+    </script>
+    {% block scripts %}{% endblock %}
+</body>
+</html>

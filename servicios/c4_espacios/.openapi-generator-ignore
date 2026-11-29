@@ -1,0 +1,6 @@
+# Ficheros propios del grupo: openapi-generator NO los sobrescribe al regenerar.
+requirements.txt
+README.md
+tests/test_*_api.py
+src/c4_espacios/impl/**
+src/c4_espacios/dao/**

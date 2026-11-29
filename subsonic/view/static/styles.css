@@ -1,0 +1,450 @@
+:root{
+  color-scheme:dark;
+  --bg:#0c0a1a;
+  --bg-soft:#15122b;
+  --panel:#1b1736;
+  --ink:#f3f0ff;
+  --muted:#a59fc9;
+  --magenta:#ff2e97;
+  --cyan:#19e3ff;
+  --violet:#8b5cff;
+  --line:rgba(255,255,255,.08);
+}
+*{box-sizing:border-box}
+body{
+  background:
+    radial-gradient(1200px 600px at 80% -10%, rgba(139,92,255,.25), transparent 60%),
+    radial-gradient(900px 500px at 0% 0%, rgba(255,46,151,.18), transparent 55%),
+    var(--bg);
+  color:var(--ink);
+  font-family:'Inter',system-ui,-apple-system,Segoe UI,Roboto,sans-serif;
+  min-height:100vh;
+}
+a{color:var(--cyan);text-decoration:none}
+a:hover{color:#7ef0ff}
+
+.navbar.subsonic{
+  background:rgba(12,10,26,.85);
+  backdrop-filter:blur(10px);
+  border-bottom:1px solid var(--line);
+}
+.brand-logo{
+  font-weight:800;letter-spacing:.18em;text-transform:uppercase;
+  background:linear-gradient(90deg,var(--magenta),var(--cyan));
+  -webkit-background-clip:text;background-clip:text;color:transparent;
+}
+.navbar .nav-link{color:var(--muted)!important;font-weight:500}
+.navbar .nav-link:hover{color:var(--ink)!important}
+
+.hero{
+  padding:4.5rem 0 2.5rem;text-align:center;
+}
+.hero h1{
+  font-size:clamp(2.4rem,7vw,4.5rem);font-weight:800;letter-spacing:.04em;
+  text-transform:uppercase;line-height:1;
+  background:linear-gradient(90deg,#fff,var(--cyan),var(--magenta));
+  -webkit-background-clip:text;background-clip:text;color:transparent;
+}
+.hero p{color:var(--muted);font-size:1.1rem;margin-top:1rem}
+
+.eyebrow{
+  text-transform:uppercase;letter-spacing:.25em;font-size:.72rem;
+  color:var(--magenta);font-weight:700;
+}
+
+.card.subsonic{
+  /* Bootstrap pone a .card el color de texto oscuro del tema claro: los titulos no se leian */
+  color:var(--ink);
+  background:linear-gradient(180deg,var(--panel),var(--bg-soft));
+  border:1px solid var(--line);border-radius:16px;overflow:hidden;
+  transition:transform .18s ease,border-color .18s ease,box-shadow .18s ease;
+  height:100%;
+}
+.card.subsonic:hover{
+  transform:translateY(-4px);border-color:rgba(25,227,255,.4);
+  box-shadow:0 12px 40px rgba(139,92,255,.25);
+}
+.card.subsonic .card-img-top{object-fit:cover}
+.card.subsonic .card-title{font-weight:700}
+.card.subsonic .meta{color:var(--muted);font-size:.85rem}
+
+.badge-date{
+  background:rgba(25,227,255,.12);color:var(--cyan);
+  border:1px solid rgba(25,227,255,.3);font-weight:600;
+}
+.chip{
+  display:inline-block;padding:.2rem .6rem;margin:.15rem;border-radius:999px;
+  background:rgba(139,92,255,.15);border:1px solid rgba(139,92,255,.35);
+  color:#cdbcff;font-size:.78rem;
+}
+
+.btn-neon{
+  background:linear-gradient(90deg,var(--magenta),var(--violet));
+  border:none;color:#fff;font-weight:600;border-radius:10px;
+}
+.btn-neon:hover{filter:brightness(1.1);color:#fff}
+.btn-ghost{
+  background:transparent;border:1px solid var(--line);color:var(--ink);border-radius:10px;
+}
+.btn-ghost:hover{border-color:var(--cyan);color:var(--ink)}
+
+.panel{
+  background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:1.5rem;
+}
+.form-control,.form-select{
+  background:var(--bg-soft);border:1px solid var(--line);color:var(--ink);
+}
+.form-control:focus,.form-select:focus{
+  background:var(--bg-soft);color:var(--ink);border-color:var(--cyan);
+  box-shadow:0 0 0 .2rem rgba(25,227,255,.15);
+}
+.list-group-item{
+  background:var(--panel);border-color:var(--line);color:var(--ink);
+}
+.text-muted-2{color:var(--muted)!important}
+.section-title{font-weight:800;letter-spacing:.02em;margin-bottom:1.2rem}
+.player audio{width:100%;margin-top:.4rem}
+.role-pill{
+  text-transform:uppercase;letter-spacing:.12em;font-size:.7rem;font-weight:700;
+  padding:.25rem .7rem;border-radius:999px;
+  background:rgba(255,46,151,.15);color:var(--magenta);border:1px solid rgba(255,46,151,.35);
+}
+footer.subsonic{
+  border-top:1px solid var(--line);color:var(--muted);
+  padding:2rem 0;margin-top:4rem;text-align:center;font-size:.85rem;
+}
+@media (prefers-reduced-motion:reduce){
+  .card.subsonic,.pass-card{transition:none}
+  .aura,.fade-up,.neon-flicker{animation:none}
+}
+
+/* ============================================================
+   MEJORAS: auras animadas, tienda y animaciones
+   (inspirado en el proyecto del compañero, adaptado al tema oscuro)
+   ============================================================ */
+
+/* --- Auras animadas de fondo --- */
+.bg-wrapper{
+  position:fixed; inset:0; z-index:-1; overflow:hidden;
+  background:var(--bg);
+}
+.aura{
+  position:absolute; border-radius:50%; filter:blur(90px);
+  opacity:.35; animation:drift 22s infinite alternate ease-in-out;
+}
+.aura-1{ width:600px; height:600px; background:rgba(139,92,255,.45); top:-120px; left:-100px; }
+.aura-2{ width:520px; height:520px; background:rgba(255,46,151,.30); bottom:-80px; right:-60px; animation-delay:-6s; }
+.aura-3{ width:420px; height:420px; background:rgba(25,227,255,.30); top:35%; left:45%; animation-delay:-12s; }
+@keyframes drift{
+  from{ transform:translate(0,0) scale(1); }
+  to{ transform:translate(90px,70px) scale(1.12); }
+}
+
+/* --- Animacion de entrada para tarjetas/secciones --- */
+@keyframes fadeUp{
+  from{ opacity:0; transform:translateY(20px); }
+  to{ opacity:1; transform:translateY(0); }
+}
+.fade-up{ animation:fadeUp .6s ease both; }
+.fade-up.delay-1{ animation-delay:.08s; }
+.fade-up.delay-2{ animation-delay:.16s; }
+.fade-up.delay-3{ animation-delay:.24s; }
+
+/* --- Pagina de tienda: grid de pases --- */
+.shop-hero{ text-align:center; padding:3.5rem 0 1rem; }
+.shop-hero h1{
+  font-size:clamp(2.2rem,6vw,3.8rem); font-weight:800; letter-spacing:.03em;
+  text-transform:uppercase; line-height:1;
+  background:linear-gradient(90deg,#fff,var(--cyan),var(--magenta));
+  -webkit-background-clip:text; background-clip:text; color:transparent;
+}
+.shop-hero p{ color:var(--muted); margin-top:.8rem; font-size:1.05rem; }
+
+.passes-grid{
+  display:grid; grid-template-columns:repeat(auto-fill,minmax(280px,360px)); justify-content:center;
+  gap:1.5rem; margin-top:2rem;
+}
+.pass-card{
+  position:relative;
+  background:linear-gradient(180deg,var(--panel),var(--bg-soft));
+  border:1px solid var(--line); border-radius:18px; padding:1.8rem;
+  display:flex; flex-direction:column; overflow:hidden;
+  transition:transform .2s ease,border-color .2s ease,box-shadow .2s ease;
+}
+.pass-card::before{
+  content:""; position:absolute; inset:0 0 auto 0; height:4px;
+  background:linear-gradient(90deg,var(--magenta),var(--cyan));
+}
+.pass-card:hover{
+  transform:translateY(-6px); border-color:rgba(25,227,255,.4);
+  box-shadow:0 18px 50px rgba(139,92,255,.30);
+}
+.pass-card .pass-event{
+  text-transform:uppercase; letter-spacing:.15em; font-size:.72rem;
+  color:var(--magenta); font-weight:700; margin-bottom:.4rem;
+}
+.pass-card .pass-name{ font-size:1.35rem; font-weight:800; margin-bottom:.6rem; }
+.pass-card .pass-price{
+  display:inline-block; align-self:flex-start;
+  font-size:2.4rem; font-weight:800; line-height:1;
+  background:linear-gradient(90deg,var(--cyan),var(--magenta));
+  -webkit-background-clip:text; background-clip:text; color:transparent;
+  margin-bottom:1rem;
+}
+.pass-card .pass-services{ list-style:none; padding:0; margin:0 0 1.4rem; }
+.pass-card .pass-services li{
+  color:var(--muted); padding:.3rem 0; font-size:.92rem;
+  border-bottom:1px solid var(--line);
+}
+.pass-card .pass-services li::before{ content:"✓ "; color:var(--cyan); font-weight:700; }
+.pass-card .btn-neon{ margin-top:auto; }
+
+/* --- Tablas del panel admin (tema oscuro) --- */
+.table{ color:var(--ink); }
+.table thead th{
+  border-bottom:1px solid var(--line); font-weight:600;
+  text-transform:uppercase; letter-spacing:.08em; font-size:.75rem;
+}
+.table td{ border-color:var(--line); vertical-align:middle; }
+.table tbody tr:hover{ background:rgba(139,92,255,.08); }
+
+/* --- Acento de color del navbar segun el rol --- */
+.navbar.role-client{ border-bottom:2px solid var(--cyan); }
+.navbar.role-provider{ border-bottom:2px solid #ffb020; }
+.navbar.role-admin{ border-bottom:2px solid var(--magenta); }
+.navbar.role-visitor{ border-bottom:1px solid var(--line); }
+/* El enlace de la pagina actual (.active) se subraya con el color del acento de cada rol */
+.navbar .nav-link.active{ color:var(--ink)!important; box-shadow:inset 0 -2px var(--cyan); }
+.navbar.role-provider .nav-link.active{ box-shadow:inset 0 -2px #ffb020; }
+.navbar.role-admin .nav-link.active{ box-shadow:inset 0 -2px var(--magenta); }
+
+/* ============================================================
+   HERO PRINCIPAL mejorado + tarjetas de evento
+   ============================================================ */
+.hero-main{
+  position:relative; text-align:center; padding:5rem 1rem 3.5rem; overflow:hidden;
+}
+.hero-glow{
+  position:absolute; top:-30%; left:50%; transform:translateX(-50%);
+  width:min(700px,120vw); height:500px; pointer-events:none; z-index:-1;
+  background:radial-gradient(circle, rgba(139,92,255,.5), transparent 65%);
+  filter:blur(40px);
+}
+.hero-title{
+  font-size:clamp(3rem,11vw,7rem); font-weight:800; line-height:.92;
+  letter-spacing:.04em; margin:1rem 0;
+  background:linear-gradient(180deg,#fff 20%,var(--cyan) 70%,var(--magenta));
+  -webkit-background-clip:text; background-clip:text; color:transparent;
+  text-shadow:0 0 60px rgba(139,92,255,.3);
+}
+.hero-sub{ color:var(--muted); font-size:1.15rem; max-width:560px; margin:0 auto 2rem; }
+.hero-cta{ display:flex; gap:1rem; justify-content:center; flex-wrap:wrap; margin-bottom:2.5rem; }
+.btn-lg{ padding:.75rem 2rem; font-size:1.05rem; }
+.hero-stats{
+  display:flex; gap:2.5rem; justify-content:center; flex-wrap:wrap;
+  padding-top:2rem; border-top:1px solid var(--line); max-width:480px; margin:0 auto;
+}
+.hero-stats div{ display:flex; flex-direction:column; }
+.hero-stats strong{
+  font-size:2rem; font-weight:800;
+  background:linear-gradient(90deg,var(--cyan),var(--magenta));
+  -webkit-background-clip:text; background-clip:text; color:transparent;
+}
+.hero-stats span{ color:var(--muted); font-size:.8rem; text-transform:uppercase; letter-spacing:.12em; }
+
+/* Imagen de tarjeta con fecha flotante */
+.card-img-wrap{ position:relative; }
+.card-date-float{ position:absolute; top:.7rem; left:.7rem; }
+.card.subsonic .card-img-top{ height:190px; }
+
+/* ---------- Añadidos ASEE: tarjetas de métrica, barras y modo ---------- */
+.panel.stat{display:flex;flex-direction:column;gap:.25rem}
+.panel.stat span{color:var(--muted);font-size:.85rem;text-transform:uppercase;letter-spacing:.08em}
+.panel.stat strong{font-size:1.8rem;font-weight:800}
+.bar-row{margin-bottom:.9rem}
+.bar{height:8px;border-radius:999px;background:rgba(255,255,255,.08);overflow:hidden;margin-top:.35rem}
+.bar > div{height:100%;background:linear-gradient(90deg,var(--magenta),var(--cyan));border-radius:999px}
+.mode-badge{font-size:.75rem;padding:.15rem .6rem;border-radius:999px;border:1px solid var(--line)}
+.mode-badge.mode-firebase{color:#ffcb2b;border-color:rgba(255,203,43,.4)}
+.mode-badge.mode-memory{color:var(--cyan);border-color:rgba(25,227,255,.35)}
+.mode-badge.mode-microservicios{color:var(--magenta);border-color:rgba(255,46,151,.4)}
+/* Bootstrap 5.3 pinta las celdas de blanco por defecto: lo anulamos para el tema oscuro */
+.table{ --bs-table-bg:transparent; --bs-table-color:var(--ink); --bs-table-border-color:var(--line);
+        --bs-table-hover-bg:rgba(139,92,255,.08); --bs-table-hover-color:var(--ink); }
+.navbar .nav-link{white-space:nowrap}
+
+/* ============================================================
+   AJUSTES DEL CIERRE (revision visual)
+   ============================================================ */
+/* Pie abajo aunque la pagina sea corta */
+body{display:flex;flex-direction:column}
+body > main{flex:1 0 auto}
+/* Las etiquetas no se estiran a lo ancho de la tarjeta */
+.card-body .chip{align-self:flex-start}
+/* Placeholders legibles sobre fondo oscuro */
+.form-control::placeholder{color:var(--muted);opacity:.6}
+/* Las cifras grandes no se parten (los precios ya llevan espacio duro antes del €) */
+.panel.stat strong{white-space:nowrap}
+.panel.stat strong{font-size:clamp(1.3rem,5vw,1.8rem)}
+/* Foco visible al navegar con teclado */
+:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
+.btn-neon:hover{box-shadow:0 0 24px rgba(255,46,151,.45)}
+
+/* ============================================================
+   MEJORAS VISUALES (revision del cierre, partes 1 y 2)
+   ============================================================ */
+:root{ --amber:#ffb020; --green:#35d39a; }
+
+/* --- Iconos SVG en linea --- */
+.ico{width:1.05em;height:1.05em;vertical-align:-.15em;flex-shrink:0}
+.ico-xl{width:2.6rem;height:2.6rem;color:var(--violet);opacity:.85}
+
+/* --- Titulos: linea de degradado debajo --- */
+.section-title::after{content:"";display:block;width:48px;height:3px;margin-top:.5rem;border-radius:3px;
+  background:linear-gradient(90deg,var(--magenta),var(--cyan))}
+.shop-hero .section-title::after,.hero .section-title::after{display:none}
+.panel-title{font-size:1.35rem;font-weight:800;margin-bottom:1rem}
+
+/* --- Estados con color propio --- */
+.status{display:inline-flex;align-items:center;gap:.35rem;padding:.2rem .65rem;border-radius:999px;
+  font-size:.76rem;font-weight:600;white-space:nowrap;border:1px solid}
+.status::before{content:"";width:.45rem;height:.45rem;border-radius:50%;background:currentColor}
+.status-ok{color:var(--cyan);background:rgba(25,227,255,.10);border-color:rgba(25,227,255,.35)}
+.status-pending{color:var(--amber);background:rgba(255,176,32,.10);border-color:rgba(255,176,32,.40)}
+.status-cancel{color:var(--magenta);background:rgba(255,46,151,.10);border-color:rgba(255,46,151,.40)}
+
+/* --- Roles con el color de su barra de navegacion --- */
+.role-pill-client{color:var(--cyan);background:rgba(25,227,255,.12);border-color:rgba(25,227,255,.35)}
+.role-pill-provider{color:var(--amber);background:rgba(255,176,32,.12);border-color:rgba(255,176,32,.4)}
+.role-pill-admin{color:var(--magenta)}
+
+/* --- Contadores en los titulos del panel --- */
+.count-badge{display:inline-grid;place-items:center;min-width:1.7rem;height:1.7rem;padding:0 .45rem;margin-left:.4rem;
+  border-radius:999px;font-size:.85rem;vertical-align:middle;background:var(--amber);color:#1a1300;font-weight:800}
+.count-badge.count-muted{background:rgba(255,255,255,.08);color:var(--muted)}
+.todo-al-dia{display:flex;align-items:center;gap:.5rem;color:var(--green);padding:.4rem 0}
+
+/* --- Estados vacios --- */
+.empty-state{text-align:center;padding:2.2rem 1rem;border:1px dashed var(--line);border-radius:16px;color:var(--muted)}
+.empty-state p{color:var(--ink);opacity:.85}
+
+/* --- Precios: mismo estilo en toda la web --- */
+.price{font-weight:800;color:var(--ink);white-space:nowrap}
+
+/* --- Botones: brillo neon y boton de peligro --- */
+.btn-neon{transition:box-shadow .2s ease,transform .2s ease}
+.btn-neon:hover{transform:translateY(-1px)}
+.btn-danger-neon{background:rgba(255,46,151,.15);color:var(--magenta);border:1px solid rgba(255,46,151,.5);font-weight:600}
+.btn-danger-neon:hover{background:var(--magenta);color:#fff;box-shadow:0 0 22px rgba(255,46,151,.45)}
+.text-danger-neon{color:var(--magenta)!important;text-decoration:none}
+.text-danger-neon:hover{text-decoration:underline}
+
+/* --- Imagenes de tarjeta: degradado abajo para que no deslumbren --- */
+.card-img-wrap{position:relative;overflow:hidden}
+.card-img-wrap::after{content:"";position:absolute;inset:0;pointer-events:none;
+  background:linear-gradient(transparent 55%,rgba(12,10,26,.75))}
+
+/* --- Portada: parpadeo neon, cuenta atras, caras del cartel, evento destacado --- */
+.neon-flicker{animation:neonFlicker 1.6s ease-out 1 both}
+@keyframes neonFlicker{
+  0%{opacity:0} 8%{opacity:1} 12%{opacity:.25} 18%{opacity:1} 24%{opacity:.5} 30%,100%{opacity:1}
+}
+.countdown{display:inline-flex;align-items:center;gap:.5rem;margin:0 auto 1.4rem;padding:.45rem 1rem;border-radius:999px;
+  background:rgba(25,227,255,.08);border:1px solid rgba(25,227,255,.3);color:var(--muted)}
+.countdown strong{color:var(--cyan);white-space:nowrap}
+.countdown span{text-align:left}
+.lineup-faces{display:flex;justify-content:center;margin:1.8rem 0 .5rem}
+.lineup-faces a{margin-left:-12px}
+.lineup-faces a:first-child{margin-left:0}
+.lineup-faces img{width:54px;height:54px;border-radius:50%;object-fit:cover;border:2px solid var(--bg);
+  filter:grayscale(1);transition:filter .25s ease,transform .25s ease}
+.lineup-faces a:hover img,.lineup-faces a:focus-visible img{filter:none;transform:translateY(-4px) scale(1.08)}
+.featured-event{display:grid;grid-template-columns:1.2fr 1fr;border-radius:20px;overflow:hidden;
+  border:1px solid var(--line);background:linear-gradient(180deg,var(--panel),var(--bg-soft))}
+.featured-img img{width:100%;height:100%;min-height:260px;max-height:360px;object-fit:cover;display:block}
+.featured-body{display:flex;gap:1.4rem;padding:1.8rem;align-items:flex-start}
+.featured-title{font-size:clamp(1.6rem,3vw,2.2rem);font-weight:800;margin-bottom:.4rem}
+.featured-price{font-size:1.05rem;color:var(--muted)}
+.featured-price .price{font-size:1.6rem;margin-left:.25rem}
+.date-block{flex-shrink:0;width:84px;text-align:center;border-radius:14px;padding:.6rem .4rem;
+  background:linear-gradient(160deg,rgba(255,46,151,.25),rgba(139,92,255,.25));border:1px solid rgba(255,46,151,.35)}
+.date-block strong{display:block;font-size:2.2rem;line-height:1;font-weight:800}
+.date-block span{display:block;font-size:.75rem;text-transform:uppercase;letter-spacing:.1em;color:var(--muted);margin-top:.3rem}
+@media (max-width:767.98px){
+  .featured-event{grid-template-columns:1fr}
+  .featured-img img{min-height:0;max-height:220px}
+  .featured-body{padding:1.2rem;gap:1rem}
+  .date-block{width:68px}
+  .date-block strong{font-size:1.7rem}
+}
+
+/* --- Tienda: pase destacado --- */
+.pass-card.featured{border-color:rgba(255,46,151,.55);box-shadow:0 0 0 1px rgba(255,46,151,.35),0 18px 50px rgba(255,46,151,.18)}
+.pass-badge{position:absolute;top:1rem;right:1rem;padding:.2rem .65rem;border-radius:999px;font-size:.72rem;font-weight:700;
+  background:linear-gradient(90deg,var(--magenta),var(--violet));color:#fff}
+
+/* --- Mis compras: entradas con forma de entrada --- */
+.ticket{position:relative;display:grid;grid-template-columns:1fr auto;height:100%;
+  background:linear-gradient(135deg,var(--panel),var(--bg-soft));border:1px solid var(--line);border-radius:16px;
+  -webkit-mask:radial-gradient(circle 12px at calc(100% - 92px) 0,transparent 98%,#000) top/100% 51% no-repeat,
+               radial-gradient(circle 12px at calc(100% - 92px) 100%,transparent 98%,#000) bottom/100% 51% no-repeat;
+          mask:radial-gradient(circle 12px at calc(100% - 92px) 0,transparent 98%,#000) top/100% 51% no-repeat,
+               radial-gradient(circle 12px at calc(100% - 92px) 100%,transparent 98%,#000) bottom/100% 51% no-repeat}
+.ticket::before{content:"";position:absolute;top:0;bottom:0;left:0;width:4px;
+  background:linear-gradient(180deg,var(--magenta),var(--cyan))}
+.ticket-main{padding:1.2rem 1.2rem 1rem 1.4rem;min-width:0}
+.ticket-stub{width:92px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.4rem;
+  border-left:2px dashed rgba(255,255,255,.12);color:var(--muted);font-size:.7rem;letter-spacing:.1em}
+.ico-qr{width:46px;height:46px;color:var(--ink);opacity:.8}
+.ticket-actions{grid-column:1 / -1;padding:0 1.4rem 1rem}
+.ticket-off{opacity:.6}
+.ticket-off .ico-qr{opacity:.3}
+
+/* --- Artistas: nombre sobre la foto y color por genero --- */
+.artist-card{--genre:var(--violet)}
+.artist-card .artist-name{position:absolute;left:1rem;right:1rem;bottom:.8rem;z-index:1;margin:0;
+  font-size:1.25rem;font-weight:800;color:#fff;text-shadow:0 2px 12px rgba(0,0,0,.6)}
+.artist-card:hover{border-color:var(--genre)}
+.chip-genre{color:var(--genre);border-color:var(--genre);background:transparent}
+
+/* --- Estadisticas --- */
+.panel.stat{position:relative}
+.stat-ico{position:absolute;top:1rem;right:1rem;width:1.5rem;height:1.5rem;color:var(--violet);opacity:.8}
+.bar-row + .bar-row{margin-top:1rem}
+.ranking{list-style:none;padding:0;margin:0;counter-reset:pos}
+.ranking li{display:flex;justify-content:space-between;gap:1rem;padding:.6rem 0;border-bottom:1px solid var(--line);counter-increment:pos}
+.ranking li:last-child{border-bottom:0}
+.ranking li span::before{content:counter(pos) ".";color:var(--muted);margin-right:.5rem}
+.donut{--a:0%;--b:0%;width:150px;height:150px;border-radius:50%;flex-shrink:0;display:grid;place-items:center;
+  background:conic-gradient(var(--cyan) 0 var(--a),var(--amber) var(--a) var(--b),rgba(255,255,255,.08) var(--b) 100%)}
+.donut > div{width:108px;height:108px;border-radius:50%;background:var(--bg-soft);display:grid;place-content:center;text-align:center}
+.donut strong{font-size:1.5rem;font-weight:800;line-height:1}
+.donut span{font-size:.72rem;color:var(--muted);text-transform:uppercase;letter-spacing:.08em}
+.legend{list-style:none;padding:0;margin:0}
+.legend li{margin:.25rem 0}
+.dot{display:inline-block;width:.7rem;height:.7rem;border-radius:50%;margin-right:.5rem;vertical-align:-.05em}
+.dot-ok{background:var(--cyan)} .dot-pending{background:var(--amber)} .dot-free{background:rgba(255,255,255,.2)}
+
+/* --- Login: separador con texto --- */
+.divider-text{display:flex;align-items:center;gap:.8rem;color:var(--muted);font-size:.8rem;text-transform:uppercase;letter-spacing:.12em}
+.divider-text::before,.divider-text::after{content:"";flex:1;height:1px;background:var(--line)}
+
+/* --- Tablas que se apilan en el movil (cada fila como una tarjeta) --- */
+@media (max-width:575.98px){
+  .table-stack thead{display:none}
+  .table-stack tr{display:block;padding:.6rem 0;border-bottom:1px solid var(--line)}
+  .table-stack td{display:flex;justify-content:space-between;gap:1rem;border:0;padding:.3rem 0;text-align:right}
+  .table-stack td::before{content:attr(data-label);color:var(--muted);text-align:left}
+  .table-stack td.acciones{justify-content:flex-end;gap:.5rem;padding-top:.6rem}
+  .table-stack td.acciones::before{content:none}
+  .panel.stat{padding:.8rem}
+  .panel.stat span{font-size:.7rem}
+  .stat-ico{display:none}
+}
+
+/* --- Movil: menu con enlaces grandes --- */
+@media (max-width:991.98px){
+  .navbar.subsonic .navbar-collapse{padding:1rem 0 1.4rem}
+  .navbar.subsonic .navbar-nav .nav-link{font-size:1.2rem;padding:.6rem 0}
+  .navbar.subsonic .nav-link.active{box-shadow:inset 3px 0 var(--cyan);padding-left:.8rem}
+}

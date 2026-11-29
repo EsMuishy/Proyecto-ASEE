@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui %}
+{% block title %}Artistas — Subsonic{% endblock %}
+{% block content %}
+<section class="hero"><div class="eyebrow">Line-up</div><h1>Artistas</h1></section>
+<div class="row g-4">
+    {% for artist in data.artists %}
+    <div class="col-6 col-md-4 col-lg-3">
+        <a href="/artists/{{ artist.id }}" class="text-decoration-none">
+            <div class="card subsonic artist-card h-100 fade-up" style="--genre: {{ ui.genre_color(artist.musicgenre) }}; animation-delay: {{ loop.index0 * 50 }}ms">
+                <div class="card-img-wrap">
+                    <img src="{{ artist.image or '/static/placeholder.svg' }}" onerror="this.onerror=null;this.src='/static/placeholder.svg'" class="card-img-top" alt="{{ artist.name }}">
+                    <h3 class="artist-name">{{ artist.name }}</h3>
+                </div>
+                <div class="card-body d-flex flex-column">
+                    <span class="chip chip-genre mb-2">{{ artist.musicgenre }}</span>
+                    {% if artist.description %}
+                    <p class="meta mb-2">{{ artist.description }}</p>
+                    {% endif %}
+                    <span class="text-muted-2 mt-auto">{{ ui.icon('music') }} {{ plural(artist.num_songs, 'canción', 'canciones') }}</span>
+                </div>
+            </div>
+        </a>
+    </div>
+    {% else %}
+    <div class="col-12">{{ ui.empty('music', 'Aún no hay artistas anunciados.') }}</div>
+    {% endfor %}
+</div>
+{% endblock %}

@@ -1,0 +1,6 @@
+# Herramientas para validar las especificaciones y probar el contrato de la API
+-r requirements.txt
+pytest>=8
+httpx>=0.27
+jsonschema>=4.20
+openapi-spec-validator>=0.7

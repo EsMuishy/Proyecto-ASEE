@@ -1,0 +1,5 @@
+# Un solo entorno virtual para los 8 microservicios (separado del de subsonic/).
+-r plantilla/requirements.txt
+pytest>=8
+httpx>=0.27
+segno>=1.6        # QR de las entradas (C5), PNG sin dependencias

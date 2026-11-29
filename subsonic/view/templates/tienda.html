@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui %}
+{% block title %}Tienda — Subsonic{% endblock %}
+
+{% block content %}
+<section class="shop-hero fade-up">
+    <div class="eyebrow">Entradas</div>
+    <h1>Pases &amp; Paquetes</h1>
+    <p>Elige cómo quieres vivir el festival: entrada de día, pase completo o experiencia VIP.</p>
+</section>
+
+{% for group in data.groups %}
+{% set ordenados = group.passes|sort(attribute='price') %}
+{# El destacado: el del medio si hay 3 o más, el más caro si hay 2 #}
+{% set destacado = ordenados[(ordenados|length) // 2].id if ordenados|length >= 2 else None %}
+<section class="mt-5">
+    <h2 class="section-title">{{ group.event_name }}</h2>
+    <div class="passes-grid">
+        {% for p in ordenados %}
+        <article class="pass-card fade-up{% if p.id == destacado %} featured{% endif %}" style="animation-delay: {{ loop.index0 * 80 }}ms">
+            {% if p.id == destacado %}<span class="pass-badge">Más popular</span>{% endif %}
+            <span class="pass-event">{{ group.event_name }}</span>
+            <h3 class="pass-name">{{ p.name }}</h3>
+            <div class="pass-price">{{ p.price|eur }}</div>
+            {% if p.description %}<p class="text-muted-2 small">{{ p.description }}</p>{% endif %}
+            <ul class="pass-services">
+                {% for s in p.services %}<li>{{ s }}</li>{% endfor %}
+            </ul>
+            {% if data.session and data.session.role == 'client' %}
+            <button class="btn btn-neon" onclick="buyTicket('{{ p.id }}')">Comprar pase</button>
+            {% elif data.session %}
+            <button class="btn btn-ghost" disabled>Solo los clientes pueden comprar</button>
+            {% else %}
+            <a href="/login" class="btn btn-neon">Inicia sesión para comprar</a>
+            {% endif %}
+        </article>
+        {% endfor %}
+    </div>
+</section>
+{% else %}
+{{ ui.empty('ticket', 'No hay pases a la venta ahora mismo.', '/', 'Ver eventos') }}
+{% endfor %}
+
+<section class="panel mt-5 fade-up">
+    <h2 class="section-title">Info rápida</h2>
+    <div class="row g-4">
+        <div class="col-md-4">
+            <h5>Pago</h5>
+            <p class="text-muted-2">Tarjeta y pago fraccionado disponibles. Bono cultural aplicable al precio final.</p>
+        </div>
+        <div class="col-md-4">
+            <h5>Pulseras de acceso</h5>
+            <p class="text-muted-2">Se envían a domicilio en 3–5 días laborables (territorio nacional).</p>
+        </div>
+        <div class="col-md-4">
+            <h5>Cambios</h5>
+            <p class="text-muted-2">Cambios de nombre hasta 15 días antes del evento. Sin devoluciones fuera de plazo.</p>
+        </div>
+    </div>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+    function buyTicket(passId){
+        postJSON("/tickets/buy", { pass_id: passId }).then(d => {
+            if (d.success) { window.location.href = "/my-tickets"; }
+            else { alert(d.error || "No se pudo completar la compra"); }
+        });
+    }
+</script>
+{% endblock %}

@@ -1,0 +1,87 @@
+{% extends "base.html" %}
+{% block title %}{{ data.event.name }} — Subsonic{% endblock %}
+
+{% block content %}
+{% set event = data.event %}
+<a href="/" class="text-muted-2">&larr; Volver a eventos</a>
+
+<div class="row g-4 mt-1">
+    <div class="col-lg-6">
+        {% if event.image %}
+        <img src="{{ event.image }}" onerror="this.onerror=null;this.src='/static/placeholder.svg'" class="img-fluid rounded-4" alt="{{ event.name }}" style="width:100%;object-fit:cover">
+        {% endif %}
+    </div>
+    <div class="col-lg-6">
+        <span class="badge badge-date mb-2">{{ event.date|fecha }}</span>
+        <h1 class="section-title">{{ event.name }}</h1>
+        <p class="text-muted-2">{{ event.location }}</p>
+        <p>{{ event.description }}</p>
+
+        {% if event.services %}
+        <div class="mb-3">
+            <div class="eyebrow mb-2">Servicios disponibles</div>
+            {% for s in event.services %}<span class="chip">{{ s }}</span>{% endfor %}
+        </div>
+        {% endif %}
+    </div>
+</div>
+
+<!-- Artistas -->
+<h2 class="section-title mt-5">Cartel</h2>
+<div class="row g-3">
+    {% for artist in data.artists %}
+    <div class="col-6 col-md-3">
+        <a href="/artists/{{ artist.id }}" class="text-decoration-none">
+            <div class="card subsonic">
+                {% if artist.image %}<img src="{{ artist.image }}" onerror="this.onerror=null;this.src='/static/placeholder.svg'" class="card-img-top" alt="{{ artist.name }}">{% endif %}
+                <div class="card-body">
+                    <h6 class="card-title mb-0">{{ artist.name }}</h6>
+                    <span class="meta">{{ artist.musicgenre }}</span>
+                </div>
+            </div>
+        </a>
+    </div>
+    {% else %}
+    <p class="text-muted-2">Cartel por anunciar.</p>
+    {% endfor %}
+</div>
+
+<!-- Pases -->
+<h2 class="section-title mt-5">Pases</h2>
+<div class="row g-4">
+    {% for p in data.passes %}
+    <div class="col-md-4">
+        <div class="panel h-100 d-flex flex-column">
+            <h5>{{ p.name }}</h5>
+            <div class="h3 mb-3">{{ p.price|eur }}</div>
+            <p class="text-muted-2">{{ p.description }}</p>
+            <div class="mb-3">
+                {% for s in p.services %}<span class="chip">{{ s }}</span>{% endfor %}
+            </div>
+            <div class="mt-auto">
+                {% if data.session and data.session.role == 'client' %}
+                <button class="btn btn-neon w-100" onclick="buyTicket('{{ p.id }}')">Comprar pase</button>
+                {% elif data.session %}
+                <button class="btn btn-ghost w-100" disabled>Solo los clientes pueden comprar</button>
+                {% else %}
+                <a href="/login" class="btn btn-ghost w-100">Inicia sesión para comprar</a>
+                {% endif %}
+            </div>
+        </div>
+    </div>
+    {% else %}
+    <p class="text-muted-2">No hay pases disponibles para este evento.</p>
+    {% endfor %}
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+    function buyTicket(passId){
+        postJSON("/tickets/buy", { pass_id: passId }).then(d => {
+            if (d.success) { window.location.href = "/my-tickets"; }
+            else { alert(d.error || "No se pudo completar la compra"); }
+        });
+    }
+</script>
+{% endblock %}

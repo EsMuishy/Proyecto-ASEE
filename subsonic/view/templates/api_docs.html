@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}API (OpenAPI) — Subsonic{% endblock %}
+{% block content %}
+<section class="shop-hero">
+    <div class="eyebrow">Práctica 1.2 · ASEE</div>
+    <h1>Especificaciones OpenAPI</h1>
+    <p>Un fichero YAML por componente de la arquitectura (OpenAPI 3.0.3).</p>
+</section>
+<div class="row g-3 mt-2">
+    {% for name, title in data.specs %}
+    <div class="col-md-6 col-lg-3">
+        <div class="panel h-100 d-flex flex-column">
+            <span class="chip align-self-start">{{ name.split('-')[0]|upper }}</span>
+            <h6 class="mt-2">{{ title }}</h6>
+            <div class="mt-auto d-flex gap-2 flex-wrap">
+                <a class="btn btn-neon btn-sm" href="/api-docs/{{ name }}">Ver</a>
+                <a class="btn btn-ghost btn-sm" href="/openapi/{{ name }}.yaml" download>YAML</a>
+            </div>
+        </div>
+    </div>
+    {% endfor %}
+</div>
+<div class="panel mt-4">
+    <h2 class="section-title">Probar la API implementada</h2>
+    <p class="mb-2">La API del gateway (C8) está implementada en el proyecto. En
+        <a href="/docs">/docs</a> se muestra su especificación y se puede probar con
+        <em>Try it out</em>: empieza por <code>POST /auth/demo-session</code> con <code>{"role": "client"}</code>.</p>
+    <p class="text-muted-2 small mb-0">El visor necesita Internet (carga Swagger UI desde un CDN). Sin conexión,
+        descarga el YAML y ábrelo más tarde en editor.swagger.io.</p>
+</div>
+{% endblock %}

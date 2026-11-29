@@ -1,0 +1,1000 @@
+# Subsonic · C2 Escaleta
+# Especificación OpenAPI 3.0.3 — Práctica 1.2 de ASEE (UEx 2026/27).
+# Ábrela en https://editor.swagger.io o valídala en https://online.swagger.io/validator
+
+openapi: 3.0.3
+info:
+  title: Subsonic · C2 Escaleta
+  version: 1.2.0
+  description: |-
+    Programación del festival: las ediciones o **eventos** (Subsonic Belgium, Subsonic Brasil…) y,
+    dentro de cada una, las **actuaciones** (slots o *pases*) con su artista, escenario y franja
+    horaria. Valida que el escenario existe en C4 (I-05) y que el artista existe en C3 (I-06), y
+    garantiza que no hay solapes (RN-C2-01, RN-C2-02). C3, C4, C5 y C7 consumen sus eventos de dominio para
+    mantener sus réplicas (`artist_slots` en C3, `event_refs` en C4 y C5) y sus métricas.
+
+    **Ciclo de vida (memoria 4.9, RN-C2-07):** un evento nace `draft`, pasa a `published` cuando lo publica el administrador y a `finished` mediante una tarea diaria de C2 cuando su `end_date` ha pasado; las transiciones no tienen vuelta atrás. **Preparación en borrador (ADR-16):** al crear el evento se publica EV-17 EventoCreado, de modo que C4 y C5 lo conocen desde el principio y se pueden preparar escenarios, abonos y actuaciones antes de publicarlo. Los eventos no se borran (ningún componente dejaría datos huérfanos en sus réplicas) y las actuaciones tampoco: se cancelan.
+
+    **Publicación fiable (ADR-13, ADR-17):** todo cambio que emite un evento incrementa `version` del agregado (evento o actuación) y escribe el evento en `outbox_c2` en la misma transacción (RN-C2-09).
+
+    **Componente:** C2 de la arquitectura de Subsonic Festival (ver memoria de la Práctica 1, sección 4.2).
+
+    **Eventos de dominio que publica:** EV-03 EventoPublicado, EV-04 SlotProgramado, EV-05 SlotModificado, EV-15 EventoModificado, EV-17 EventoCreado.
+
+    **Convenciones:** JSON en UTF-8; fechas `YYYY-MM-DD` y fecha-hora ISO 8601; importes en euros; errores con el esquema `Error`. Las operaciones sin candado son públicas; `x-roles` indica los roles permitidos.
+  contact:
+    name: Grupo Subsonic — ASEE 2026/27 (UEx)
+  license:
+    name: Uso académico
+  x-component: C2
+  x-domain-events-published:
+  - EV-03 EventoPublicado
+  - EV-04 SlotProgramado
+  - EV-05 SlotModificado
+  - EV-15 EventoModificado
+  - EV-17 EventoCreado
+servers:
+- url: http://localhost:8002/api/v1
+  description: Microservicio en desarrollo local
+- url: http://localhost:8000/api/v1/c2
+  description: A través del API Gateway (C8) en un despliegue de microservicios
+tags:
+- name: Eventos
+  description: Ediciones del festival.
+- name: Actuaciones
+  description: 'Slots de la escaleta: artista, escenario y horario.'
+- name: Interno
+  description: Operaciones para otros componentes.
+security:
+- bearerAuth: []
+paths:
+  /events:
+    get:
+      tags:
+      - Eventos
+      summary: Listar y buscar eventos
+      operationId: listEvents
+      description: |-
+        Ordenados por fecha. **Autenticación opcional:** sin contexto de seguridad (visitantes) o con rol `client` o `provider` solo se devuelven eventos `published` y el filtro `status` se ignora (RN-C2-05); con rol `admin` el filtro `status` admite cualquier estado. No requiere comunicación con otros componentes.
+      parameters:
+      - name: name
+        in: query
+        required: false
+        description: Subcadena del nombre (sin distinguir mayúsculas).
+        schema:
+          type: string
+        example: belgium
+      - name: date_from
+        in: query
+        required: false
+        description: Fecha mínima (incluida).
+        schema:
+          type: string
+          format: date
+      - name: date_to
+        in: query
+        required: false
+        description: Fecha máxima (incluida).
+        schema:
+          type: string
+          format: date
+      - name: status
+        in: query
+        required: false
+        description: Solo administrador.
+        schema:
+          $ref: '#/components/schemas/EventStatus'
+      - name: limit
+        in: query
+        required: false
+        description: Número máximo de resultados.
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 50
+      - name: offset
+        in: query
+        required: false
+        description: Número de resultados a saltar (paginación).
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+      responses:
+        '200':
+          description: Eventos.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Event'
+              example:
+              - event_id: event_belgium
+                name: Subsonic Belgium
+                date: '2026-07-24'
+                end_date: '2026-07-26'
+                location: Boom, Bélgica
+                description: La edición principal en Boom, Bélgica.
+                image: https://picsum.photos/seed/belgium/800/500
+                services:
+                - Food trucks
+                - Merchandising
+                - Zona VIP
+                artists:
+                - artist_nova
+                - artist_lumen
+                status: published
+        '400':
+          $ref: '#/components/responses/BadRequest'
+      security:
+      - {}
+      - bearerAuth: []
+    post:
+      tags:
+      - Eventos
+      summary: Crear un evento
+      operationId: createEvent
+      description: |-
+        Crea una nueva edición del festival. Se crea en estado `draft` y no es visible para visitantes ni clientes hasta que se publica (RN-C2-05). Publica EV-17 EventoCreado en la misma transacción (outbox, ADR-13) para que C4 y C5 añadan el borrador a su réplica `event_refs` y se puedan preparar espacios, escenarios y abonos (ADR-16). C8 la invoca en la interacción I-14. No requiere comunicación síncrona con otros componentes.
+
+        **Roles permitidos:** admin.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EventCreate'
+            example:
+              name: Subsonic Belgium
+              date: '2026-07-24'
+              end_date: '2026-07-26'
+              location: Boom, Bélgica
+              description: La edición principal en Boom, Bélgica.
+              image: https://picsum.photos/seed/belgium/800/500
+              services:
+              - Food trucks
+              - Merchandising
+              - Zona VIP
+      responses:
+        '201':
+          description: Evento creado (estado draft). Se ha escrito EV-17 en el outbox.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Event'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+      x-roles:
+      - admin
+  /events/{event_id}:
+    parameters:
+    - name: event_id
+      in: path
+      required: true
+      description: Identificador del evento.
+      schema:
+        type: string
+      example: event_belgium
+    get:
+      tags:
+      - Eventos
+      summary: Obtener un evento
+      operationId: getEvent
+      description: |-
+        Devuelve el detalle de un evento. C8 lo usa para componer la página del evento junto con C3 y C5 (I-04). **Autenticación opcional:** un evento que no está `published` solo lo ve el rol `admin`; para el resto responde 404 (RN-C2-05). No requiere comunicación con otros componentes.
+      responses:
+        '200':
+          description: Evento.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Event'
+              example:
+                event_id: event_belgium
+                name: Subsonic Belgium
+                date: '2026-07-24'
+                end_date: '2026-07-26'
+                location: Boom, Bélgica
+                description: La edición principal en Boom, Bélgica.
+                image: https://picsum.photos/seed/belgium/800/500
+                services:
+                - Food trucks
+                - Merchandising
+                - Zona VIP
+                artists:
+                - artist_nova
+                - artist_lumen
+                status: published
+        '404':
+          $ref: '#/components/responses/NotFound'
+      security:
+      - {}
+      - bearerAuth: []
+    patch:
+      tags:
+      - Eventos
+      summary: Modificar un evento
+      operationId: updateEvent
+      description: |-
+        Pasar `status` de `draft` a `published` publica EV-03 EventoPublicado. Cualquier otro cambio de nombre, fechas, lugar o estado publica EV-15 EventoModificado, **también si el evento está en borrador**, porque las réplicas `event_refs` de C4 y C5 ya lo conocen desde EV-17 (RN-C2-06, ADR-16). El evento se guarda con `version + 1` y el evento de dominio va al outbox en la misma transacción (RN-C2-09). C8 la invoca en la interacción I-14. No requiere comunicación síncrona con otros componentes.
+
+        **Roles permitidos:** admin.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EventUpdate'
+            example:
+              status: published
+      responses:
+        '200':
+          description: Evento actualizado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Event'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Transición de estado no permitida (RN-C2-07) o el evento ya ha finalizado y es de solo lectura.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                transicion:
+                  summary: Transición no permitida
+                  value:
+                    success: false
+                    code: CONFLICT
+                    error: El evento ya está publicado.
+                finalizado:
+                  summary: Evento finalizado
+                  value:
+                    success: false
+                    code: CONFLICT
+                    error: El evento ha finalizado y no admite cambios.
+      x-roles:
+      - admin
+  /events/{event_id}/slots:
+    parameters:
+    - name: event_id
+      in: path
+      required: true
+      description: Identificador del evento.
+      schema:
+        type: string
+      example: event_belgium
+    get:
+      tags:
+      - Actuaciones
+      summary: Listar las actuaciones de un evento
+      operationId: listEventSlots
+      description: |-
+        Devuelve las actuaciones de un evento ordenadas por fecha y hora de inicio. **Autenticación opcional:** si el evento no está `published` o `finished` solo lo ve el rol `admin`; para el resto responde 404, igual que `GET /events/{event_id}` (RN-C2-05), porque desde la v1.2 se pueden programar actuaciones en borrador. No requiere comunicación con otros componentes.
+      parameters:
+      - name: day
+        in: query
+        required: false
+        description: Día concreto.
+        schema:
+          type: string
+          format: date
+      - name: stage_id
+        in: query
+        required: false
+        description: Escenario.
+        schema:
+          type: string
+      - name: artist_id
+        in: query
+        required: false
+        description: Artista.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Actuaciones ordenadas por hora de inicio.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Slot'
+              example:
+              - slot_id: slot_0001
+                event_id: event_belgium
+                stage_id: space_main_stage
+                artist_id: artist_nova
+                artist_name: Nova Pulse
+                start: '2026-07-24T22:00:00+02:00'
+                end: '2026-07-24T23:30:00+02:00'
+                status: confirmed
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+      security:
+      - {}
+      - bearerAuth: []
+    post:
+      tags:
+      - Actuaciones
+      summary: Programar una actuación
+      operationId: createSlot
+      description: |-
+        Valida que el evento está en `draft` o `published` (nunca `finished`, RN-C2-04, ADR-16), que el escenario es de tipo escenario y pertenece al evento (RN-C2-04), que el artista está activo (RN-C3-03), las fechas del evento (RN-C2-03) y la ausencia de solapes (RN-C2-01, RN-C2-02). Los escenarios de un borrador ya existen en C4 porque su réplica `event_refs` se alimenta de EV-17 (ADR-16). Guarda una copia del nombre del artista que devuelve I-06 (`artist_name`). Nace `scheduled` con `version: 1` y escribe EV-04 en el outbox en la misma transacción (RN-C2-08, RN-C2-09). C8 la invoca en la interacción I-14.
+
+        **Comunicación síncrona de tipo consulta** con otros componentes, antes de guardar la actuación:
+
+        - C2 → C4 · `GET /events/{event_id}/stages` (I-05): comprueba que el escenario existe, es de tipo escenario y pertenece al evento.
+        - C2 → C3 · `GET /artists/{artist_id}/validation` (I-06): comprueba que el artista existe y está activo, y obtiene su nombre.
+
+        Si C4 o C3 no responden se devuelve 503 y no se guarda nada.
+
+        **Roles permitidos:** admin.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SlotCreate'
+            example:
+              stage_id: space_main_stage
+              artist_id: artist_nova
+              start: '2026-07-24T22:00:00+02:00'
+              end: '2026-07-24T23:30:00+02:00'
+      responses:
+        '201':
+          description: Actuación programada.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Slot'
+              example:
+                slot_id: slot_0001
+                event_id: event_belgium
+                stage_id: space_main_stage
+                artist_id: artist_nova
+                artist_name: Nova Pulse
+                start: '2026-07-24T22:00:00+02:00'
+                end: '2026-07-24T23:30:00+02:00'
+                status: confirmed
+        '400':
+          description: 'Datos no válidos: falta un campo, `end` no es posterior a `start` o el horario queda fuera de las fechas del evento (RN-C2-03).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                success: false
+                code: VALIDATION_ERROR
+                error: La actuación queda fuera de las fechas del evento.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: 'La operación choca con el estado actual: solape con otra actuación del mismo escenario o artista (RN-C2-01, RN-C2-02); el evento está `finished`; según C4, el escenario no es un espacio de tipo escenario de este evento (RN-C2-04), o según C3 el artista no existe o está archivado (RN-C3-03).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                solape:
+                  summary: Solape de escenario o artista
+                  value:
+                    success: false
+                    code: CONFLICT
+                    error: Solape con otra actuación del mismo escenario o artista.
+                eventoNoAbierto:
+                  summary: Evento finalizado
+                  value:
+                    success: false
+                    code: CONFLICT
+                    error: El evento ha finalizado y no admite actuaciones.
+                escenario:
+                  summary: Escenario no válido para el evento
+                  value:
+                    success: false
+                    code: CONFLICT
+                    error: El escenario no es un espacio de tipo escenario de este evento.
+                artista:
+                  summary: Artista no disponible
+                  value:
+                    success: false
+                    code: CONFLICT
+                    error: El artista no existe o está archivado.
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+      x-roles:
+      - admin
+  /events/{event_id}/lineup:
+    parameters:
+    - name: event_id
+      in: path
+      required: true
+      description: Identificador del evento.
+      schema:
+        type: string
+      example: event_belgium
+    get:
+      tags:
+      - Actuaciones
+      summary: Obtener la escaleta del evento
+      operationId: getLineup
+      description: |-
+        Actuaciones agrupadas por día y escenario, lista para pintarse en el front-end. **Autenticación opcional:** si el evento no está `published` o `finished` solo lo ve el rol `admin`; para el resto responde 404, igual que `GET /events/{event_id}` (RN-C2-05), porque desde la v1.2 se pueden programar actuaciones en borrador. No requiere comunicación con otros componentes.
+      responses:
+        '200':
+          description: Escaleta.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Lineup'
+              example:
+                event_id: event_belgium
+                days:
+                - date: '2026-07-24'
+                  stages:
+                  - stage_id: space_main_stage
+                    slots:
+                    - slot_id: slot_0001
+                      event_id: event_belgium
+                      stage_id: space_main_stage
+                      artist_id: artist_nova
+                      artist_name: Nova Pulse
+                      start: '2026-07-24T22:00:00+02:00'
+                      end: '2026-07-24T23:30:00+02:00'
+                      status: confirmed
+        '404':
+          $ref: '#/components/responses/NotFound'
+      security:
+      - {}
+      - bearerAuth: []
+  /slots/{slot_id}:
+    parameters:
+    - name: slot_id
+      in: path
+      required: true
+      description: Identificador de la actuación.
+      schema:
+        type: string
+      example: slot_0001
+    get:
+      tags:
+      - Actuaciones
+      summary: Obtener una actuación
+      operationId: getSlot
+      description: |-
+        Devuelve una actuación a partir de su identificador. **Autenticación opcional:** si el evento no está `published` o `finished` solo lo ve el rol `admin`; para el resto responde 404, igual que `GET /events/{event_id}` (RN-C2-05), porque desde la v1.2 se pueden programar actuaciones en borrador. No requiere comunicación con otros componentes.
+      responses:
+        '200':
+          description: Actuación.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Slot'
+              example:
+                slot_id: slot_0001
+                event_id: event_belgium
+                stage_id: space_main_stage
+                artist_id: artist_nova
+                artist_name: Nova Pulse
+                start: '2026-07-24T22:00:00+02:00'
+                end: '2026-07-24T23:30:00+02:00'
+                status: confirmed
+        '404':
+          $ref: '#/components/responses/NotFound'
+      security:
+      - {}
+      - bearerAuth: []
+    patch:
+      tags:
+      - Actuaciones
+      summary: Modificar una actuación
+      operationId: updateSlot
+      description: |-
+        Vuelve a comprobar las fechas del evento (RN-C2-03) y las reglas de solape (RN-C2-01,
+        RN-C2-02). Si el evento ha finalizado no se admiten cambios. También confirma (`status: confirmed`) o cancela (`status: cancelled`) la actuación: no hay borrado físico (memoria 4.2). Transiciones válidas (RN-C2-08): `scheduled` → `confirmed`, `scheduled` → `cancelled` y `confirmed` → `cancelled`; `cancelled` es final. Publica EV-05 con la actuación completa, la nueva `version` y, si cambia el artista, `previous_artist_id`, para que C3 marque el slot como `moved` en el artista anterior (RN-C3-04). C8 la invoca en la interacción I-14.
+
+        **Comunicación síncrona de tipo consulta**, solo si cambia el escenario o el artista:
+
+        - C2 → C4 · `GET /events/{event_id}/stages` (I-05): valida el nuevo escenario (RN-C2-04).
+        - C2 → C3 · `GET /artists/{artist_id}/validation` (I-06): valida el nuevo artista (RN-C3-03).
+
+        Si C4 o C3 no responden se devuelve 503 y no se modifica nada.
+
+        **Roles permitidos:** admin.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SlotUpdate'
+            example:
+              status: confirmed
+      responses:
+        '200':
+          description: Actuación modificada.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Slot'
+        '400':
+          description: 'Datos no válidos: falta un campo, `end` no es posterior a `start` o el horario queda fuera de las fechas del evento (RN-C2-03).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                success: false
+                code: VALIDATION_ERROR
+                error: La actuación queda fuera de las fechas del evento.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: 'La operación choca con el estado actual: solape con otra actuación del mismo escenario o artista (RN-C2-01, RN-C2-02); el evento ha finalizado; según C4, el escenario no es un espacio de tipo escenario de este evento (RN-C2-04), o según C3 el artista no existe o está archivado (RN-C3-03); transición de estado no permitida (RN-C2-08).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                solape:
+                  summary: Solape de escenario o artista
+                  value:
+                    success: false
+                    code: CONFLICT
+                    error: Solape con otra actuación del mismo escenario o artista.
+                escenario:
+                  summary: Escenario no válido para el evento
+                  value:
+                    success: false
+                    code: CONFLICT
+                    error: El escenario no es un espacio de tipo escenario de este evento.
+                artista:
+                  summary: Artista no disponible
+                  value:
+                    success: false
+                    code: CONFLICT
+                    error: El artista no existe o está archivado.
+                eventoFinalizado:
+                  summary: Evento finalizado
+                  value:
+                    success: false
+                    code: CONFLICT
+                    error: El evento ha finalizado y no admite cambios.
+                transicion:
+                  summary: Transición no permitida
+                  value:
+                    success: false
+                    code: CONFLICT
+                    error: Una actuación cancelada no se puede modificar.
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+      x-roles:
+      - admin
+  /artists/{artist_id}/slots:
+    parameters:
+    - name: artist_id
+      in: path
+      required: true
+      description: Identificador del artista (C3).
+      schema:
+        type: string
+      example: artist_nova
+    get:
+      tags:
+      - Interno
+      summary: Actuaciones de un artista
+      operationId: listArtistSlots
+      description: |-
+        Interacción I-12 (C7 → C2): C7 la usa para recomendar artistas que comparten evento (RN-C7-04). C3 no la necesita: decide si puede archivar un artista con su réplica `artist_slots` (RN-C3-02). Si el artista no tiene actuaciones devuelve una lista vacía, por eso no hay 404: los artistas pertenecen a C3. No requiere comunicación con otros componentes.
+
+        **Uso interno:** llamada entre componentes, no expuesta al cliente final a través del gateway.
+      parameters:
+      - name: only_active
+        in: query
+        required: false
+        description: Excluir actuaciones canceladas.
+        schema:
+          type: boolean
+          default: true
+      responses:
+        '200':
+          description: Actuaciones.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Slot'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+      x-internal: true
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Contexto de seguridad `{user_id, role}` que construye el API Gateway (C8) tras autenticar al usuario y que viaja firmado en cada llamada (memoria, sección 7.2 y ADR-11). El componente toma user_id y rol de ese contexto y no vuelve a consultar el rol a C1.
+  responses:
+    BadRequest:
+      description: Petición mal formada o con datos no válidos.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            success: false
+            code: VALIDATION_ERROR
+            error: El campo 'quantity' debe ser un entero mayor o igual que 1.
+    Unauthorized:
+      description: Falta la autenticación o el token no es válido.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            success: false
+            code: UNAUTHENTICATED
+            error: Se requiere un token de autenticación válido.
+    Forbidden:
+      description: Autenticado, pero el rol no permite esta operación.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            success: false
+            code: FORBIDDEN
+            error: Esta operación requiere el rol 'admin'.
+    NotFound:
+      description: El recurso solicitado no existe.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            success: false
+            code: NOT_FOUND
+            error: No existe ningún recurso con ese identificador.
+    ServiceUnavailable:
+      description: Un componente del que depende esta operación no está disponible; no se ha hecho ningún cambio.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            success: false
+            code: SERVICE_UNAVAILABLE
+            error: El servicio no está disponible en este momento. Inténtelo más tarde.
+  schemas:
+    Error:
+      type: object
+      description: Formato común de error de todos los componentes.
+      required:
+      - success
+      - code
+      - error
+      properties:
+        success:
+          type: boolean
+          description: Siempre false en una respuesta de error.
+          example: false
+        code:
+          type: string
+          description: Código de error estable, útil para el cliente.
+          example: NOT_FOUND
+        error:
+          type: string
+          description: Mensaje legible para una persona.
+          example: No existe el recurso.
+        details:
+          type: object
+          additionalProperties: true
+          nullable: true
+          description: Información adicional (p. ej. campos no válidos).
+    EventStatus:
+      type: string
+      enum:
+      - draft
+      - published
+      - finished
+      description: Estado del evento.
+      example: published
+    SlotStatus:
+      type: string
+      enum:
+      - scheduled
+      - confirmed
+      - cancelled
+      description: Estado de la actuación.
+      example: scheduled
+    Event:
+      type: object
+      required:
+      - event_id
+      - name
+      - date
+      - location
+      - status
+      properties:
+        event_id:
+          type: string
+          description: Identificador legible.
+          example: event_belgium
+        name:
+          description: Nombre del evento.
+          type: string
+          example: Subsonic Belgium
+        date:
+          type: string
+          format: date
+          description: Fecha de inicio.
+          example: '2026-07-24'
+        end_date:
+          type: string
+          format: date
+          description: Fecha de fin.
+          nullable: true
+        location:
+          description: Ciudad y país donde se celebra el evento.
+          type: string
+          example: Boom, Bélgica
+        description:
+          description: Descripción del evento.
+          type: string
+        image:
+          description: URL de la imagen que se muestra en la web.
+          type: string
+          format: uri
+        services:
+          description: Servicios generales del evento (zonas de comida, camping…).
+          type: array
+          items:
+            type: string
+            example: Food trucks
+        artists:
+          type: array
+          items:
+            type: string
+            example: artist_nova
+          description: Ids de artistas del cartel (C3).
+        status:
+          $ref: '#/components/schemas/EventStatus'
+        price:
+          type: number
+          format: double
+          minimum: 0
+          description: Precio de referencia «desde» que se muestra en el listado; el precio real es el de cada abono (C5).
+          example: 149.0
+        version:
+          type: integer
+          format: int32
+          minimum: 1
+          readOnly: true
+          description: Versión del agregado; viaja como `aggregate_version` en EV-03, EV-15 y EV-17 (ADR-17).
+          example: 3
+    EventCreate:
+      type: object
+      required:
+      - name
+      - date
+      - location
+      properties:
+        name:
+          description: Nombre del evento.
+          type: string
+          minLength: 1
+        date:
+          description: Fecha de inicio del evento.
+          type: string
+          format: date
+        end_date:
+          description: Fecha de fin del evento (igual o posterior a `date`).
+          type: string
+          format: date
+        location:
+          description: Ciudad y país donde se celebra el evento.
+          type: string
+          minLength: 1
+        description:
+          description: Descripción del evento.
+          type: string
+        image:
+          description: URL de la imagen que se muestra en la web.
+          type: string
+          format: uri
+        services:
+          description: Servicios generales del evento (zonas de comida, camping…).
+          type: array
+          items:
+            type: string
+        price:
+          type: number
+          format: double
+          minimum: 0
+          description: Precio de referencia «desde» que se muestra en el listado; el precio real es el de cada abono (C5).
+          example: 149.0
+    EventUpdate:
+      type: object
+      minProperties: 1
+      description: Campos a modificar; todos opcionales.
+      properties:
+        name:
+          description: Nombre del evento.
+          type: string
+        date:
+          description: Fecha de inicio del evento.
+          type: string
+          format: date
+        end_date:
+          description: Fecha de fin del evento (igual o posterior a `date`).
+          type: string
+          format: date
+        location:
+          description: Ciudad y país donde se celebra el evento.
+          type: string
+        description:
+          description: Descripción del evento.
+          type: string
+        image:
+          description: URL de la imagen que se muestra en la web.
+          type: string
+          format: uri
+        services:
+          description: Servicios generales del evento (zonas de comida, camping…).
+          type: array
+          items:
+            type: string
+        status:
+          type: string
+          enum:
+          - published
+          description: 'Único cambio de estado que admite esta operación: `draft` → `published`. El paso a `finished` lo hace la tarea diaria de C2 y no hay vuelta atrás (RN-C2-07).'
+        price:
+          type: number
+          format: double
+          minimum: 0
+          description: Precio de referencia «desde» que se muestra en el listado; el precio real es el de cada abono (C5).
+          example: 149.0
+    Slot:
+      type: object
+      required:
+      - slot_id
+      - event_id
+      - stage_id
+      - artist_id
+      - start
+      - end
+      - status
+      properties:
+        slot_id:
+          description: Identificador único de la actuación, asignado por este componente.
+          type: string
+          example: slot_0001
+        event_id:
+          description: Identificador único del evento, asignado por este componente.
+          type: string
+          example: event_belgium
+        stage_id:
+          type: string
+          description: Espacio de tipo escenario (C4).
+          example: space_main_stage
+        artist_id:
+          type: string
+          description: Artista (C3).
+          example: artist_nova
+        artist_name:
+          type: string
+          description: 'Copia del nombre del artista que devuelve C3 en la validación I-06 al crear o modificar la actuación. No se actualiza si después cambia en C3: es una copia tomada al validar (principio P4).'
+          example: Nova Pulse
+        start:
+          description: Fecha y hora de inicio de la actuación.
+          type: string
+          format: date-time
+        end:
+          description: Fecha y hora de fin de la actuación (posterior a `start`).
+          type: string
+          format: date-time
+        status:
+          $ref: '#/components/schemas/SlotStatus'
+        version:
+          type: integer
+          format: int32
+          minimum: 1
+          readOnly: true
+          description: Versión del agregado; viaja como `aggregate_version` en EV-04 y EV-05 (ADR-17).
+          example: 2
+    SlotCreate:
+      type: object
+      required:
+      - stage_id
+      - artist_id
+      - start
+      - end
+      properties:
+        stage_id:
+          description: Identificador del escenario (un espacio de tipo escenario). Pertenece a C4 (Espacios) y aquí se usa solo como referencia.
+          type: string
+        artist_id:
+          description: Identificador del artista. Pertenece a C3 (Catálogo) y aquí se usa solo como referencia.
+          type: string
+        start:
+          description: Fecha y hora de inicio de la actuación.
+          type: string
+          format: date-time
+        end:
+          type: string
+          format: date-time
+          description: Debe ser posterior a start.
+    SlotUpdate:
+      type: object
+      minProperties: 1
+      properties:
+        stage_id:
+          description: Identificador del escenario (un espacio de tipo escenario). Pertenece a C4 (Espacios) y aquí se usa solo como referencia.
+          type: string
+        artist_id:
+          description: Identificador del artista. Pertenece a C3 (Catálogo) y aquí se usa solo como referencia.
+          type: string
+        start:
+          description: Fecha y hora de inicio de la actuación.
+          type: string
+          format: date-time
+        end:
+          description: Fecha y hora de fin de la actuación (posterior a `start`).
+          type: string
+          format: date-time
+        status:
+          $ref: '#/components/schemas/SlotStatus'
+    Lineup:
+      type: object
+      required:
+      - event_id
+      - days
+      properties:
+        event_id:
+          description: Identificador único del evento, asignado por este componente.
+          type: string
+        days:
+          description: Programación agrupada por día y, dentro de cada día, por escenario.
+          type: array
+          items:
+            type: object
+            properties:
+              date:
+                type: string
+                format: date
+              stages:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    stage_id:
+                      type: string
+                    slots:
+                      type: array
+                      items:
+                        $ref: '#/components/schemas/Slot'

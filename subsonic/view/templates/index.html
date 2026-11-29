@@ -1,0 +1,113 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui %}
+{% block title %}Subsonic Festival — Eventos{% endblock %}
+
+{% block content %}
+{# El proximo evento es el primero por fecha que aun no ha pasado (los ya celebrados no se destacan) #}
+{% set ns = namespace(p=None) %}
+{% if not data.search %}{% for e in (data.events or [])|sort(attribute='date') %}{% set d = e.date|dias_hasta %}{% if ns.p is none and d is not none and d >= 0 %}{% set ns.p = e %}{% endif %}{% endfor %}{% endif %}
+{% set proximo = ns.p %}
+{% set faltan = proximo.date|dias_hasta if proximo else None %}
+<section class="hero-main fade-up">
+    <div class="hero-glow"></div>
+    <div class="eyebrow">Edición anual{% if proximo %} · {{ (proximo.date|partes_fecha)[2] }}{% endif %}</div>
+    <h1 class="hero-title neon-flicker">SUBSONIC<br>FESTIVAL</h1>
+    <p class="hero-sub">Tres días de música electrónica, arte y experiencias.<br>
+       Encuentra tu evento, consigue tu pase y vive el sonido.</p>
+    {% if faltan is not none and faltan >= 0 and not data.search %}
+    <div class="countdown">{{ ui.icon('clock') }}
+        <span>{% if faltan == 0 %}¡Es hoy!{% else %}Faltan <strong>{{ plural(faltan, 'día', 'días') }}</strong> para {{ proximo.name }}{% endif %}</span>
+    </div>
+    {% endif %}
+    <div class="hero-cta">
+        <a href="/tienda" class="btn btn-neon btn-lg">Comprar entradas</a>
+        <a href="/artists" class="btn btn-ghost btn-lg">Ver cartel</a>
+    </div>
+    {% if data.artists %}
+    <div class="lineup-faces" aria-label="Algunos artistas del cartel">
+        {% for a in data.artists %}
+        <a href="/artists/{{ a.id }}" title="{{ a.name }}">
+            <img src="{{ a.image or '/static/placeholder.svg' }}" onerror="this.onerror=null;this.src='/static/placeholder.svg'" alt="{{ a.name }}">
+        </a>
+        {% endfor %}
+    </div>
+    {% endif %}
+    <div class="hero-stats">
+        <div><strong>{{ data.events|length }}</strong><span>{{ 'evento' if data.events|length == 1 else 'eventos' }}</span></div>
+        <div><strong>{{ data.counts.artists if data.counts else '—' }}</strong><span>artistas</span></div>
+        <div><strong>{{ data.counts.spaces if data.counts else '—' }}</strong><span>espacios</span></div>
+    </div>
+</section>
+
+<div class="panel mb-4 fade-up">
+    <form class="row g-2 align-items-end" method="get" action="/events/search">
+        <div class="col-md-5">
+            <label class="form-label text-muted-2" for="f-name">Buscar por nombre</label>
+            <input type="text" id="f-name" name="name" class="form-control" placeholder="Ej. Subsonic Belgium"
+                   value="{{ data.search.name if data.search and data.search.name else '' }}">
+        </div>
+        <div class="col-6 col-md-3">
+            <label class="form-label text-muted-2" for="f-from">Desde</label>
+            <input type="date" id="f-from" name="date_from" class="form-control"
+                   value="{{ data.search.date_from if data.search and data.search.date_from else '' }}">
+        </div>
+        <div class="col-6 col-md-3">
+            <label class="form-label text-muted-2" for="f-to">Hasta</label>
+            <input type="date" id="f-to" name="date_to" class="form-control"
+                   value="{{ data.search.date_to if data.search and data.search.date_to else '' }}">
+        </div>
+        <div class="col-md-1 d-grid">
+            <button class="btn btn-neon">Buscar</button>
+        </div>
+    </form>
+</div>
+
+<h2 class="section-title">{{ "Resultados de la búsqueda" if data.search else "Próximos eventos" }}</h2>
+
+{% if proximo and not data.search %}
+{# El primer evento, destacado a lo ancho #}
+<article class="featured-event fade-up mb-4">
+    <a href="/events/{{ proximo.id }}" class="featured-img card-img-wrap">
+        <img src="{{ proximo.image or '/static/placeholder.svg' }}" onerror="this.onerror=null;this.src='/static/placeholder.svg'" alt="{{ proximo.name }}">
+    </a>
+    <div class="featured-body">
+        {{ ui.date_block(proximo.date) }}
+        <div class="flex-grow-1">
+            <div class="eyebrow mb-1">Próximo evento</div>
+            <h3 class="featured-title">{{ proximo.name }}</h3>
+            <p class="meta mb-3">{{ ui.icon('pin') }} {{ proximo.location }}</p>
+            {% if data.min_price and data.min_price.get(proximo.id) is not none %}
+            <p class="featured-price">Desde <span class="price">{{ data.min_price[proximo.id]|eur }}</span></p>
+            {% endif %}
+            <div class="d-flex flex-wrap gap-2">
+                <a href="/events/{{ proximo.id }}" class="btn btn-neon">Ver evento y comprar</a>
+                <a href="/tienda" class="btn btn-ghost">Todos los pases</a>
+            </div>
+        </div>
+    </div>
+</article>
+{% endif %}
+{% set resto = (data.events or [])|reject('sameas', proximo)|list %}
+
+<div class="row g-4">
+    {% for event in resto %}
+    <div class="col-md-6 col-lg-4">
+        <div class="card subsonic fade-up h-100" style="animation-delay: {{ loop.index0 * 60 }}ms">
+            <div class="card-img-wrap">
+                {% if event.image %}<img src="{{ event.image }}" onerror="this.onerror=null;this.src='/static/placeholder.svg'" class="card-img-top" alt="{{ event.name }}">{% endif %}
+                <span class="badge badge-date card-date-float">{{ event.date|fecha }}</span>
+            </div>
+            <div class="card-body d-flex flex-column">
+                <h5 class="card-title">{{ event.name }}</h5>
+                <p class="meta mb-3">{{ ui.icon('pin') }} {{ event.location }}</p>
+                <a href="/events/{{ event.id }}" class="btn btn-ghost btn-sm w-100 mt-auto">Ver detalle</a>
+            </div>
+        </div>
+    </div>
+    {% else %}
+    {% if not proximo or data.search %}
+    <div class="col-12">{{ ui.empty('calendar', 'No hay eventos que coincidan con tu búsqueda.', '/', 'Ver todos los eventos') }}</div>
+    {% endif %}
+    {% endfor %}
+</div>
+{% endblock %}
