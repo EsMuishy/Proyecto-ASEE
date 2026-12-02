@@ -1,0 +1,18 @@
+[run]
+# source = . y relative_files = True: coverage.xml con rutas desde la raíz del repositorio
+# (servicios/c1_usuarios/src/...), que es lo que SonarQube necesita para casar cada fichero.
+source = .
+branch = True
+relative_files = True
+omit =
+    **/tests/*
+    **/e2e/*
+    **/.venv/*
+    **/venv/*
+    subsonic/*
+    subsonic/**
+    docker/*
+    docker/**
+
+[xml]
+output = coverage.xml
