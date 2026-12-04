@@ -37,7 +37,7 @@ class AbonoActualizadoData(BaseModel):
     name: StrictStr = Field(description="Nombre comercial del abono.")
     price: Union[Annotated[float, Field(strict=True, ge=0)], Annotated[int, Field(strict=True, ge=0)]] = Field(description="Precio en euros.")
     quota: Annotated[int, Field(strict=True, ge=1)] = Field(description="Cupo total del abono.")
-    __properties: ClassVar[List[str]] = ["pass_id", "event_id", "name", "price", "quota"]
+    _properties: ClassVar[List[str]] = ["pass_id", "event_id", "name", "price", "quota"]
 
     model_config = {
         "populate_by_name": True,

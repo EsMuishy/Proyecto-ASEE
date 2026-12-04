@@ -33,7 +33,7 @@ class AlquilerRechazadoData(BaseModel):
     """ # noqa: E501
     rental_id: StrictStr = Field(description="Identificador de la solicitud de alquiler. Pertenece a C4 (Espacios) y aquí se usa solo como referencia.")
     space_id: StrictStr = Field(description="Identificador del espacio. Pertenece a C4 (Espacios) y aquí se usa solo como referencia.")
-    __properties: ClassVar[List[str]] = ["rental_id", "space_id"]
+    _properties: ClassVar[List[str]] = ["rental_id", "space_id"]
 
     model_config = {
         "populate_by_name": True,

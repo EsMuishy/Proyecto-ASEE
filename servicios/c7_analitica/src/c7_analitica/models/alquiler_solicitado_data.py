@@ -34,7 +34,7 @@ class AlquilerSolicitadoData(BaseModel):
     rental_id: StrictStr = Field(description="Identificador de la solicitud de alquiler. Pertenece a C4 (Espacios) y aquí se usa solo como referencia.")
     space_id: StrictStr = Field(description="Identificador del espacio. Pertenece a C4 (Espacios) y aquí se usa solo como referencia.")
     provider_id: StrictStr = Field(description="Identificador del proveedor. Pertenece a C1 (Usuarios) y aquí se usa solo como referencia.")
-    __properties: ClassVar[List[str]] = ["rental_id", "space_id", "provider_id"]
+    _properties: ClassVar[List[str]] = ["rental_id", "space_id", "provider_id"]
 
     model_config = {
         "populate_by_name": True,
