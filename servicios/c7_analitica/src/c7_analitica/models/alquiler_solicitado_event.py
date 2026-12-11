@@ -42,7 +42,7 @@ class AlquilerSolicitadoEvent(BaseModel):
     aggregate_id: StrictStr = Field(description="Documento que cambió (p. ej. `event_belgium`, `slot_0001`, `tk_8f2a91`).")
     aggregate_version: Annotated[int, Field(strict=True, ge=1)] = Field(description="Versión del agregado tras el cambio. El productor la incrementa en la misma transacción (P8); las réplicas aplican el cambio solo si es mayor que la versión guardada (ADR-17).")
     data: AlquilerSolicitadoData
-    __properties: ClassVar[List[str]] = ["event_uuid", "type", "version", "occurred_at", "source", "aggregate_id", "aggregate_version", "data"]
+    _properties: ClassVar[List[str]] = ["event_uuid", "type", "version", "occurred_at", "source", "aggregate_id", "aggregate_version", "data"]
 
     @field_validator('type')
     def type_validate_enum(cls, value):
