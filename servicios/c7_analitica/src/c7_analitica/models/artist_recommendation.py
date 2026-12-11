@@ -38,7 +38,7 @@ class ArtistRecommendation(BaseModel):
     image: Optional[StrictStr] = Field(default=None, description="URL de la imagen que se muestra en la web.")
     reason: StrictStr = Field(description="Motivo de la recomendación.")
     score: Optional[Union[Annotated[float, Field(strict=True, ge=0)], Annotated[int, Field(strict=True, ge=0)]]] = Field(default=None, description="Relevancia entre 0 y 1.")
-    __properties: ClassVar[List[str]] = ["artist_id", "name", "musicgenre", "image", "reason", "score"]
+    _properties: ClassVar[List[str]] = ["artist_id", "name", "musicgenre", "image", "reason", "score"]
 
     @field_validator('reason')
     def reason_validate_enum(cls, value):
