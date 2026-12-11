@@ -34,7 +34,7 @@ class ArtistaActualizadoData(BaseModel):
     artist_id: StrictStr = Field(description="Identificador del artista. Pertenece a C3 (Catálogo) y aquí se usa solo como referencia.")
     musicgenre: StrictStr = Field(description="Género principal del artista.")
     status: StrictStr = Field(description="Estado del artista.")
-    __properties: ClassVar[List[str]] = ["artist_id", "musicgenre", "status"]
+    _properties: ClassVar[List[str]] = ["artist_id", "musicgenre", "status"]
 
     @field_validator('status')
     def status_validate_enum(cls, value):
