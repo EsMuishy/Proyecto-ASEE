@@ -18,7 +18,7 @@ COPY --from=builder /usr/src/app/tests tests
 ENV PATH=/venv/bin:$PATH
 
 # install test dependencies
-RUN pip install pytest
+RUN pip install --only-binary=:all: pytest
 
 # run tests
 RUN pytest tests
